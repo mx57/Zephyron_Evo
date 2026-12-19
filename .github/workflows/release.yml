@@ -13,7 +13,7 @@
 # Раннер ubuntu, а не windows, хотя программа для Windows. Сам exe собирается
 # кроссплатформенно: `dotnet publish -r win-x64 --self-contained` кладёт в
 # архив и .NET, и WPF-части, и результат не зависит от того, где шла сборка.
-# Движки (sing-box, tg-ws-proxy, winws2) скачиваются из своих выпусков, а файлы
+# Движки (sing-box, aether, tg-ws-proxy, winws2) скачиваются из своих выпусков, а файлы
 # Zapret GUI (lua, списки, образцы пакетов, фильтры, каталог адресов) берутся
 # из своей копии в vendor/zapret-gui — той же, что у pack.cmd и build.cmd.
 #
@@ -44,6 +44,9 @@ env:
   # Хеш архива — как его публикует GitHub у выпуска: подменённый sing-box в выпуск не попадёт.
   SINGBOX_SHA256: ab7a7bddd51524854b853da1e72a8b94626d56aee0acfca46239146df6c099c7
   SINGBOX_DIR: sing-box-1.14.3-extended-2.7.3-windows-amd64
+  # Aether — движок бесплатного WARP (AGPL v3): бинарник, pt/ и LICENSES/ из выпуска.
+  AETHER_URL: https://github.com/CluvexStudio/Aether/releases/download/v2.5.0/aether-windows-x86_64.zip
+  AETHER_SHA256: 5e1200abf0c4ad0ed26677d4af8622b08aa4adb8005abd9bd28ed1e03102ed0e
   TGWS_URL: https://github.com/valnesfjord/tg-ws-proxy-rs/releases/download/v2.8.2/tg-ws-proxy-x86_64-pc-windows-gnu.zip
   TGWS_SHA256: c2d00f3804f973d090ee3a0cd0ca47e8876c3469f9f4fa461bb08d10426c791e
   # dnscrypt-proxy (ISC): шифрованный DNS. Хеш — защита от подмены архива.
@@ -102,6 +105,7 @@ jobs:
           set -e
           mkdir -p dl
           curl -fsSL -o dl/singbox.zip "$SINGBOX_URL"
+          curl -fsSL -o dl/aether.zip "$AETHER_URL"
           curl -fsSL -o dl/tgws.zip "$TGWS_URL"
           # winws2 — с выпуска форка по закреплённому тегу; форк старые выпуски удаляет, тогда —
           # проверенная копия из черновика «engines». Подмену в обоих случаях ловит хеш ниже.
@@ -109,13 +113,15 @@ jobs:
             || gh release download engines --repo "$GITHUB_REPOSITORY" --pattern winws2.exe --dir dl --clobber
           curl -fsSL -o dl/dnscrypt.zip "$DNSCRYPT_URL"
           echo "$SINGBOX_SHA256  dl/singbox.zip" | sha256sum -c -
+          echo "$AETHER_SHA256  dl/aether.zip" | sha256sum -c -
           echo "$DNSCRYPT_SHA256  dl/dnscrypt.zip" | sha256sum -c -
           echo "$WINWS2_SHA256  dl/winws2.exe" | sha256sum -c -
           echo "$TGWS_SHA256  dl/tgws.zip" | sha256sum -c -
           unzip -q dl/singbox.zip -d dl/singbox
+          unzip -q dl/aether.zip -d dl/aether
           unzip -q dl/tgws.zip -d dl/tgws
           unzip -q dl/dnscrypt.zip -d dl/dnscrypt
-          echo "sing-box, tg-ws-proxy и winws2 на месте."
+          echo "sing-box, aether, tg-ws-proxy и winws2 на месте."
 
       - name: Собрать архив
         env:
@@ -166,6 +172,21 @@ jobs:
           mkdir -p "$STAGE/engines/sing-box" "$STAGE/engines/tg-ws-proxy"
           cp -r "$ROOT/dl/singbox/$SINGBOX_DIR/." "$STAGE/engines/sing-box/"
           cp "$ROOT/dl/tgws/tg-ws-proxy.exe" "$STAGE/engines/tg-ws-proxy/tg-ws-proxy.exe"
+          # Aether кладётся целиком: aether.exe, pt/ (Tor/Psiphon) и LICENSES/.
+          AETHER_EXE="$(find "$ROOT/dl/aether" -type f -name aether.exe | head -1)"
+          if [ -z "$AETHER_EXE" ]; then
+            echo "Отказ: в архиве Aether нет aether.exe." >&2
+            exit 1
+          fi
+          AETHER_DIR="$(dirname "$AETHER_EXE")"
+          mkdir -p "$STAGE/engines/aether"
+          cp -r "$AETHER_DIR/." "$STAGE/engines/aether/"
+          for need in pt/lyrebird.exe pt/psiphon-tunnel-core.exe LICENSES/aether-LICENSE.txt; do
+            if [ ! -f "$STAGE/engines/aether/$need" ]; then
+              echo "Отказ: в архиве Aether нет $need." >&2
+              exit 1
+            fi
+          done
           mkdir -p "$STAGE/engines/dnscrypt"
           cp "$ROOT/dl/dnscrypt/win64/dnscrypt-proxy.exe" "$ROOT/dl/dnscrypt/win64/LICENSE" "$STAGE/engines/dnscrypt/"
           cp "$ROOT"/config/dnscrypt/* "$STAGE/engines/dnscrypt/"
@@ -272,7 +293,7 @@ jobs:
             exit 1
           } || true
           gh release create "v$VERSION" "Zephyron-$VERSION.zip" \
-            --title "Zephyron $VERSION" \
+            --title "Zephyron Evo $VERSION" \
             --notes-file notes.md \
             --target "$GITHUB_SHA"
 
@@ -281,7 +302,8 @@ jobs:
         # Actions, событий не поднимает вовсе (защита от рекурсии), и
         # telegram-release на него не сработает. Отдельным шагом, чтобы отказ
         # поста был виден в списке проверок и не прятался за успехом выпуска.
-        if: success()
+        # В форке Telegram-канал автора не трогаем.
+        if: success() && github.repository == 'NineUPFLOW/Zephyron'
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.v.outputs.version }}
