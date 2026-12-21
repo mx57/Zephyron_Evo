@@ -316,6 +316,12 @@ public sealed class QaSignalTests
     /// Ни один ушедший раздел не остаётся жить: таймеры, статические события и «Rendering»
     /// держат раздел целиком (утечка «Главной» 1.8.3 была лишь первой из таких).
     /// </summary>
+    /// <remarks>
+    /// Срок STA — три минуты, не одна: тест листает двенадцать разделов трижды и
+    /// ждёт сборки мусора, и на загруженном раннере минуты не хватает (падение
+    /// плавающее — так же упало и 05.10 на том же коде, что соседний коммит;
+    /// перегрузка для долгих тестов уже есть в Sta).
+    /// </remarks>
     [Fact]
     public void Departed_sections_of_every_kind_are_collected() => Sta.Run(() =>
     {
@@ -359,7 +365,7 @@ public sealed class QaSignalTests
         {
             Reset();
         }
-    });
+    }, TimeSpan.FromMinutes(3));
 
     /// <summary>Листает и закрывает окно в своём кадре: ссылка на окно не переживает вызов.</summary>
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
