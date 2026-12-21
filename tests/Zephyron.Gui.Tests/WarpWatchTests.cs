@@ -1,3 +1,4 @@
+using Zephyron.Core;
 using Zephyron.Proxy;
 using Zephyron.Subscriptions;
 using Xunit;
@@ -54,5 +55,40 @@ public sealed class WarpWatchTests
         var round = new Queue<DateTimeOffset>(Enumerable.Range(1, Warp.Ways.Count).Select(i => Now.AddMinutes(-4 * i - 4)));
 
         Assert.False(WarpWatch.Due(Misses(5, TimeSpan.FromSeconds(30)), Now, Now.AddMinutes(-8), round));
+    }
+
+    /// <summary>Долгий скан ещё идёт — смена до его конца ложная, пауза растёт (21.12).</summary>
+    [Fact]
+    public void Long_scan_gets_a_longer_pause()
+    {
+        var health = Misses(3, TimeSpan.FromSeconds(30));
+        var lastSwitch = Now.AddMinutes(-4);
+
+        // Turbo — пауза прежняя (3 минуты), четырёх минут хватает.
+        Assert.True(WarpWatch.Due(health, Now, lastSwitch, new Queue<DateTimeOffset>([lastSwitch]),
+            WarpWatch.Pause(new AppSettings { AetherScanMode = "turbo" })));
+
+        // Thorough скан длится минуты — пяти минут с прошлой смены нет, способу дают досканировать.
+        Assert.False(WarpWatch.Due(health, Now, lastSwitch, new Queue<DateTimeOffset>([lastSwitch]),
+            WarpWatch.Pause(new AppSettings { AetherScanMode = "thorough" })));
+    }
+
+    [Fact]
+    public void Unknown_scan_mode_keeps_the_plain_pause()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(3), WarpWatch.Pause(new AppSettings()));
+        Assert.Equal(TimeSpan.FromMinutes(3), WarpWatch.Pause(new AppSettings { AetherScanMode = "мусор" }));
+    }
+
+    [Fact]
+    public void Ironclad_scan_gets_ten_minutes()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(10), WarpWatch.Pause(new AppSettings { AetherScanMode = "ironclad" }));
+    }
+
+    [Fact]
+    public void Verified_scan_gets_seven_minutes()
+    {
+        Assert.Equal(TimeSpan.FromMinutes(7), WarpWatch.Pause(new AppSettings { AetherScanMode = "verified" }));
     }
 }
