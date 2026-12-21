@@ -49,6 +49,9 @@ public sealed class AetherService : SupervisedService
     /// <summary>Движок подтвердил данные — «tunnel established» в его выводе.</summary>
     private volatile bool _tunnelUp;
 
+    /// <summary>Скан не нашёл узел и об этом уже сказано: одна строка на попытку, не на строку вывода.</summary>
+    private bool _scanFailedNoted;
+
     public AetherService(string executablePath, string workDir)
     {
         _executablePath = Path.GetFullPath(executablePath);
@@ -1339,6 +1342,15 @@ public sealed class AetherService : SupervisedService
 
     protected override void Observe(string line)
     {
+        // Скан не нашёл узла — это не шум, а диагноз «сеть не пропускает этот транспорт»:
+        // у прямого WireGuard и классического WARP-in-WARP так выглядит порезка UDP.
+        // Одна строка на попытку: движок пишет маркер один раз, но переподключения бывают.
+        if (!_tunnelUp && !_scanFailedNoted && ScanFailed(line))
+        {
+            _scanFailedNoted = true;
+            Note("скан не нашёл узел для этого транспорта — похоже, сеть его не пропускает (у WireGuard это обычно порезка UDP)");
+        }
+
         // Поднятие туннеля занимает десятки секунд (скан края), и одна строка
         // журнала, что данные подтверждены, экономит разбор «почему выход молчит».
         if (_tunnelUp || !TunnelConfirmed(line))
@@ -1354,6 +1366,15 @@ public sealed class AetherService : SupervisedService
         || line.Contains("handshake_confirmed", StringComparison.OrdinalIgnoreCase)
         || line.Contains("tunnel validated", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// Скан не смог найти узел: ни одного края или проверка принудительного узла не дождалась
+    /// данных — обычно это сеть, режущая транспорт (UDP у WireGuard, QUIC у HTTP/3).
+    /// </summary>
+    public static bool ScanFailed(string line) =>
+        line.Contains("scan deadline reached", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("no endpoint", StringComparison.OrdinalIgnoreCase)
+        || line.Contains("verify timeout", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Ошибки запуска aether пишет как clap: «error: …» в первой строке.</summary>
     protected override bool IsFailureLine(string line) =>
         base.IsFailureLine(line) || line.StartsWith("error:", StringComparison.Ordinal);
@@ -1365,7 +1386,11 @@ public sealed class AetherService : SupervisedService
     protected override Task<bool> StopGentlyAsync(Process process, CancellationToken cancellationToken) =>
         ConsoleInterrupt.StopAsync(process, TimeSpan.FromSeconds(2), cancellationToken);
 
-    protected override void ForgetRunState() => _tunnelUp = false;
+    protected override void ForgetRunState()
+    {
+        _tunnelUp = false;
+        _scanFailedNoted = false;
+    }
 
     /// <summary>Разовая команда движка с выводом в общий журнал; код выхода или null — не дождались.</summary>
     private async Task<int?> RunOnceAsync(IReadOnlyList<string> arguments, TimeSpan timeout, CancellationToken cancellationToken)
