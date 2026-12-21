@@ -18,7 +18,15 @@ namespace Zephyron.Gui.Tests;
 [Collection(LeaksFirst.Name)]
 public sealed class QaSignalTests
 {
-    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+    /// <summary>
+    /// Докачать очередь диспетчера до полного простоя. На раннере без живого
+    /// десктопа анимации окна не дают простоя наступить никогда — и вечное
+    /// ожидание вешало поток STA (падение плавающее между тестами с
+    /// анимациями). Срок — секунда: на настоящем десктопе простой наступает
+    /// за миллисекунды, а не дождавшийся Pump просто идёт дальше, следующая
+    /// прокачка в том же тесте доделает.
+    /// </summary>
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1));
 
     private static void Reset() => Motion.Use(new AppSettings());
 

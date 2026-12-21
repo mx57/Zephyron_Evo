@@ -14,7 +14,11 @@ namespace Zephyron.Gui.Tests;
 [Collection(LeaksFirst.Name)]
 public sealed class MainWindowShellTests
 {
-    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+    /// <summary>
+    /// Докачать очередь до простоя; на раннере без живого десктопа простой может
+    /// не наступить (анимации) — секунда срока, дальше идём сами (как в QaSignal).
+    /// </summary>
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1));
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference OpenAndClose()

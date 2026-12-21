@@ -15,7 +15,11 @@ namespace Zephyron.Gui.Tests;
 /// <summary>Исправления редизайна «Сигнал»: ореол после Lite, срок «Запуска», текст «Сбой», тон событий, метка трея, черта, слой частиц.</summary>
 public sealed class FixesSignalTests
 {
-    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+    /// <summary>
+    /// Докачать очередь до простоя; на раннере без живого десктопа простой может
+    /// не наступить (анимации) — секунда срока, дальше идём сами (как в QaSignal).
+    /// </summary>
+    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1));
 
     private static void Close(MainWindow window)
     {
