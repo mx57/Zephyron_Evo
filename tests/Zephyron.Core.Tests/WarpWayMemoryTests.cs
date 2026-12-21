@@ -1,0 +1,154 @@
+using Zephyron.Subscriptions;
+using Xunit;
+
+namespace Zephyron.Core.Tests;
+
+/// <summary>Память транспортов сторожа WARP: порядок, cooldown и подозрение на порезку UDP.</summary>
+public sealed class WarpWayMemoryTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 21, 12, 0, 0, TimeSpan.FromHours(3));
+
+    private static string TempFile() => Path.Combine(Path.GetTempPath(), "warp-ways-" + Guid.NewGuid().ToString("N") + ".json");
+
+    private static WarpWayStat Stat(int way, int successes, int failures, DateTimeOffset? successAt, DateTimeOffset? failAt) =>
+        new(way, successes, failures, successAt, failAt);
+
+    [Fact]
+    public void Missing_file_is_empty_memory()
+    {
+        Assert.Empty(WarpWayMemory.Load(TempFile()));
+    }
+
+    [Fact]
+    public void Garbage_file_is_empty_memory()
+    {
+        var file = TempFile();
+        File.WriteAllText(file, "{ это не json");
+        Assert.Empty(WarpWayMemory.Load(file));
+    }
+
+    [Fact]
+    public void Record_saves_both_ways_and_reads_them_back()
+    {
+        var file = TempFile();
+
+        WarpWayMemory.Record(2, success: false, file, Now - TimeSpan.FromMinutes(10));
+        WarpWayMemory.Record(3, success: true, file, Now - TimeSpan.FromMinutes(5));
+
+        var stats = WarpWayMemory.Load(file);
+
+        Assert.Equal(2, stats.Count);
+        Assert.Equal(2, stats[0].Way);
+        Assert.Equal(1, stats[0].Failures);
+        Assert.Equal(3, stats[1].Way);
+        Assert.Equal(1, stats[1].Successes);
+    }
+
+    [Fact]
+    public void Record_updates_the_same_way_in_place()
+    {
+        var file = TempFile();
+
+        WarpWayMemory.Record(1, success: false, file, Now);
+        WarpWayMemory.Record(1, success: true, file, Now.AddMinutes(1));
+
+        var stat = Assert.Single(WarpWayMemory.Load(file));
+
+        Assert.Equal(1, stat.Successes);
+        Assert.Equal(1, stat.Failures);
+        Assert.Equal(Now.AddMinutes(1), stat.LastSuccessAt);
+        Assert.Equal(Now, stat.LastFailAt);
+    }
+
+    [Fact]
+    public void Without_memory_the_candidate_is_the_plain_round_robin()
+    {
+        for (var way = 0; way < Warp.Ways.Count; way++)
+            Assert.Equal(Warp.NextWay(way, null), WarpWayMemory.NextCandidate(way, null, [], Now));
+    }
+
+    [Fact]
+    public void Incompatible_current_way_keeps_the_plain_next()
+    {
+        Assert.Equal(Warp.NextWay(Warp.WireGuardWay, Warp.CarrierTorReverse),
+            WarpWayMemory.NextCandidate(Warp.WireGuardWay, Warp.CarrierTorReverse, [], Now));
+    }
+
+    [Fact]
+    public void Recently_failed_way_moves_to_the_end()
+    {
+        var stats = new[] { Stat(2, 0, 1, null, Now - TimeSpan.FromMinutes(5)) };
+
+        var order = WarpWayMemory.Order([0, 1, 2, 3], stats, Now);
+
+        Assert.Equal(new[] { 0, 1, 3, 2 }, order);
+    }
+
+    [Fact]
+    public void Recently_successful_way_moves_to_the_front()
+    {
+        var stats = new[] { Stat(3, 2, 0, Now - TimeSpan.FromMinutes(5), null) };
+
+        var order = WarpWayMemory.Order([0, 1, 2, 3], stats, Now);
+
+        Assert.Equal(new[] { 3, 0, 1, 2 }, order);
+    }
+
+    [Fact]
+    public void All_bad_ways_stay_in_the_circle()
+    {
+        var when = Now - TimeSpan.FromMinutes(1);
+        var stats = Enumerable.Range(0, 4).Select(way => Stat(way, 0, 1, null, when)).ToArray();
+
+        Assert.Equal(new[] { 0, 1, 2, 3 }, WarpWayMemory.Order([0, 1, 2, 3], stats, Now));
+    }
+
+    [Fact]
+    public void Candidate_jumps_over_the_recently_failed_way()
+    {
+        // Способ 1 упал минуту назад: обычный круг после 0 взял бы его, память меняет на 2.
+        var stats = new[] { Stat(1, 0, 1, null, Now - TimeSpan.FromMinutes(1)) };
+
+        Assert.Equal(1, Warp.NextWay(0, null));
+        Assert.Equal(2, WarpWayMemory.NextCandidate(0, null, stats, Now));
+    }
+
+    [Fact]
+    public void Success_after_a_failure_cancels_the_badness()
+    {
+        var stat = Stat(0, 1, 3, Now - TimeSpan.FromMinutes(1), Now - TimeSpan.FromMinutes(30));
+
+        Assert.True(WarpWayMemory.IsGood(stat, Now));
+        Assert.False(WarpWayMemory.IsBad(stat, Now));
+    }
+
+    [Fact]
+    public void Stale_outcomes_are_neither_good_nor_bad()
+    {
+        var stale = Now - WarpWayMemory.Cooldown - TimeSpan.FromMinutes(1);
+        var stat = Stat(2, 4, 0, stale, null);
+
+        Assert.False(WarpWayMemory.IsGood(stat, Now));
+        Assert.False(WarpWayMemory.IsBad(stat, Now));
+    }
+
+    [Fact]
+    public void Udp_block_needs_both_udp_ways_dead_and_a_live_tcp_way()
+    {
+        var dead = Now - TimeSpan.FromMinutes(3);
+        var alive = Now - TimeSpan.FromMinutes(2);
+
+        var oneUdp = new[] { Stat(Warp.WireGuardWay, 0, 1, null, dead) };
+        Assert.False(WarpWayMemory.LooksUdpBlocked(oneUdp, Now));
+
+        var bothUdp = new[]
+        {
+            Stat(Warp.WireGuardWay, 0, 1, null, dead),
+            Stat(WarpWayMemory.GoolClassicWay, 0, 1, null, dead),
+        };
+        Assert.False(WarpWayMemory.LooksUdpBlocked(bothUdp, Now));
+
+        var withTcp = bothUdp.Append(Stat(3, 1, 0, alive, null)).ToList();
+        Assert.True(WarpWayMemory.LooksUdpBlocked(withTcp, Now));
+    }
+}
