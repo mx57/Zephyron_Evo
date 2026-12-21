@@ -26,7 +26,19 @@ public sealed class QaSignalTests
     /// за миллисекунды, а не дождавшийся Pump просто идёт дальше, следующая
     /// прокачка в том же тесте доделает.
     /// </summary>
-    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1));
+    private static void Pump()
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        try
+        {
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, cancellation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Простоя не дождались — идём дальше, очередь докачает следующий Pump.
+        }
+    }
 
     private static void Reset() => Motion.Use(new AppSettings());
 

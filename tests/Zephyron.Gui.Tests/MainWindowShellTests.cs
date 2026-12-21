@@ -18,7 +18,19 @@ public sealed class MainWindowShellTests
     /// Докачать очередь до простоя; на раннере без живого десктопа простой может
     /// не наступить (анимации) — секунда срока, дальше идём сами (как в QaSignal).
     /// </summary>
-    private static void Pump() => Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, TimeSpan.FromSeconds(1));
+    private static void Pump()
+    {
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        try
+        {
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle, cancellation.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Простоя не дождались — идём дальше, очередь докачает следующий Pump.
+        }
+    }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static WeakReference OpenAndClose()
