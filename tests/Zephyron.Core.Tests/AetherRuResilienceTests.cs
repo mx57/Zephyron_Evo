@@ -27,4 +27,48 @@ public sealed class AetherRuResilienceTests
     [InlineData("")]
     public void Ordinary_lines_are_not_scan_failures(string line) =>
         Assert.False(AetherService.ScanFailed(line));
+
+    // ── Вердикт «warp=off»: выход есть, но мимо WARP ──────────────────────
+
+    private static AetherEgressResult Result(bool warp) =>
+        new(new AetherTrace("203.0.113.10", warp ? "DE" : "RU", "FRA", warp, "ip=203.0.113.10\nloc=" + (warp ? "de" : "ru")), null, null);
+
+    [Fact]
+    public void Warp_off_line_is_flagged_as_a_leak()
+    {
+        var text = AetherEgress.Describe(Result(warp: false), expectWarp: true);
+
+        Assert.Contains("warp=off", text);
+        Assert.Contains("мимо WARP", text);
+    }
+
+    [Fact]
+    public void Warp_on_line_has_no_leak_warning()
+    {
+        var text = AetherEgress.Describe(Result(warp: true), expectWarp: true);
+
+        Assert.Contains("warp=on", text);
+        Assert.DoesNotContain("мимо WARP", text);
+    }
+
+    [Fact]
+    public void Carrier_line_never_expects_warp()
+    {
+        // Строка носителя (Tor/Psiphon) без expectWarp: warp=off там — норма.
+        Assert.DoesNotContain("мимо WARP", AetherEgress.Describe(Result(warp: false)));
+    }
+
+    [Fact]
+    public void Pair_marks_only_the_warp_line()
+    {
+        var pair = new AetherEgressPair(Result(warp: false), Result(warp: false), null, "Тор");
+        var lines = AetherEgress.Describe(pair);
+
+        var warpLine = Assert.Single(lines, line => line.StartsWith("WARP:", StringComparison.Ordinal));
+        Assert.Contains("мимо WARP", warpLine);
+
+        var carrierLine = Assert.Single(lines, line => line.StartsWith("Носитель", StringComparison.Ordinal));
+        Assert.DoesNotContain("мимо WARP", carrierLine);
+    }
 }
+

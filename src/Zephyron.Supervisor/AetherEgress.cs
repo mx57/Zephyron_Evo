@@ -180,7 +180,9 @@ public static class AetherEgress
     /// <summary>Строки для карточки/CLI: WARP и (если есть) выход носителя.</summary>
     public static IReadOnlyList<string> Describe(AetherEgressPair pair)
     {
-        var lines = new List<string> { "WARP: " + Describe(pair.Warp) };
+        // Строка WARP ждёт warp=on: выход мимо WARP — утечка, а не успех. Строку
+        // носителя метка не касается: у Tor/Psiphon warp=off — норма.
+        var lines = new List<string> { "WARP: " + Describe(pair.Warp, expectWarp: true) };
 
         if (pair.Carrier is not null)
             lines.Add($"Носитель ({pair.CarrierLabel}): " + Describe(pair.Carrier));
@@ -188,8 +190,14 @@ public static class AetherEgress
         return lines;
     }
 
-    /// <summary>Короткая строка для карточки/CLI: страна, IP, colo, warp и вердикт политики.</summary>
-    public static string Describe(AetherEgressResult result)
+    /// <summary>
+    /// Короткая строка для карточки/CLI: страна, IP, colo, warp и вердикт политики.
+    /// </summary>
+    /// <param name="expectWarp">
+    /// Строка про выход самого WARP: трафик мимо WARP (warp=off) помечается как утечка.
+    /// Для носителя не задавать — там warp=off нормален.
+    /// </param>
+    public static string Describe(AetherEgressResult result, bool expectWarp = false)
     {
         if (result.Trace is not { } trace)
             return result.Error ?? "нет ответа";
@@ -197,6 +205,11 @@ public static class AetherEgress
         var text = $"выход {trace.Country} ({trace.Ip})"
             + (trace.Colo.Length > 0 ? $", colo {trace.Colo}" : string.Empty)
             + $", warp={(trace.Warp ? "on" : "off")}";
+
+        // Выход есть, но не через WARP: движок мог откатиться на прямую сеть, и для
+        // человека это то же самое, что без VPN — молчать об этом нельзя.
+        if (expectWarp && !trace.Warp)
+            text += " — трафик идёт мимо WARP";
 
         return result.Allowed switch
         {
