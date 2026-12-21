@@ -159,7 +159,8 @@ public static class WarpWayMemory
         if (allowed.Count == 1)
             return allowed[0];
 
-        var ordered = Order(allowed, stats, now);
+        // IndexOf есть у списка, а не у IReadOnlyList — порядок и так собран List'ом.
+        var ordered = Order(allowed, stats, now).ToList();
         var position = ordered.IndexOf(way);
 
         // Текущий способ не входит в круг (несовместим с носителем) — прежний порядок.
