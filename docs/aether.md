@@ -481,7 +481,7 @@ zip-ассет `aether-windows-x86_64.zip`, сверка SHA-256, стейджи
 | `--fragment-size <a-b>`, `--fragment-delay <a-b>` | размер и задержка фрагментов TLS-приветствия (H2 и WireGuard) |
 | `--startup-secs`, `--reconnect-secs`, `--exit-loc-secs` | дедлайн запуска, пауза переподключения, перепроверка края |
 | `--ech auto`, `--ech-dns`, `--ech-domain` | ECH (только TLS-профили; `--disable-grease`, `--disable-ocsp-stapling`, `--disable-sct`, `--disable-session-ticket`, `--disable-extension-permutation`, `--enable-ech-grease`) |
-| `--tls-verify`, `--tls-ciphers`, `--tls13-ciphers`, `--tls-groups`, `--tls-key-shares`, `--tls-sigalgs`, `--tls-alps new\|old` | проверка сертификатов и порядок TLS (TLS 1.2-списки — только H2) |
+| `--tls-verify`, `--tls-ciphers`, `--tls13-ciphers`, `--tls-groups`, `--tls-key-shares`, `--tls-sigalgs`, `--tls-server-padding <n>`, `--tls-alps new\|old` | проверка сертификатов и порядок TLS (TLS 1.2-списки — только H2); паддинг 0–65535, 0 — не передавать (Chrome просит 6000) |
 | `--handshake-via <CC\|url>` | помощник HTTP/3-рукопожатия: только MASQUE/gool/mim H3, принуждает IPv4 (не с `-6`, `--h2` и reverse); прокси-URL не сочетается с `--upstream`; при регионе и без NAT64 `--exit-loc` по умолчанию равен региону |
 | `--perf low\|medium\|high`, `--stats`, `--stats-secs`, `--log-level` | профиль ресурсов, статистика в журнал, уровень журнала |
 
@@ -628,7 +628,8 @@ assigned_endpoint = "162.159.192.1:2408"
 - TLS и MASQUE: `AetherMasqueSni`, `AetherHandshakeVia`, `AetherEch`,
   `AetherEchDns`, `AetherEchDomain`, `AetherTlsVerify`, `AetherTlsCiphers`,
   `AetherTls13Ciphers`, `AetherTlsGroups`, `AetherTlsSigalgs`,
-  `AetherTlsKeyShares`, `AetherTlsAlps` (new/old), `AetherDisableGrease`,
+  `AetherTlsKeyShares`, `AetherTlsServerPadding` (0–65535, 0 — не просить),
+  `AetherTlsAlps` (new/old), `AetherDisableGrease`,
   `AetherDisableOcspStapling`, `AetherDisableSct`, `AetherDisableSessionTicket`,
   `AetherDisableExtensionPermutation`, `AetherEnableEchGrease`.
   `--handshake-via` передаётся только MASQUE/gool/mim H3, принуждает `-4`,
