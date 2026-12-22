@@ -301,7 +301,7 @@ async Task<int> Watch(List<string> options)
                 journal = false;
                 break;
             default:
-                Console.Error.WriteLine($"не знаю «{options[i]}». zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
+                Console.Error.WriteLine($"не знаю «{options[i]}". zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
                 return 2;
         }
     }
@@ -384,7 +384,7 @@ async Task<int> Watch(List<string> options)
 
 // aether: диагностика, проверка фактического выхода, сброс регистрации и
 // обновление ядра — те же библиотеки, которыми пользуется карточка WARP.
-// Сеть трогает только `check` и `update` — по явной команде.
+// Сеть трогают только `check`, `probe` и `update` — по явной команде.
 async Task<int> Aether(List<string> words)
 {
     var action = words.FirstOrDefault()?.ToLowerInvariant();
@@ -407,6 +407,19 @@ async Task<int> Aether(List<string> words)
                 Console.WriteLine("  " + line);
 
             return pair.Ok ? 0 : 1;
+        }
+
+        case "probe" or "пробник":
+        {
+            Console.WriteLine("пробую прямой UDP до краёв Cloudflare — пакет-пробник QUIC каждому…");
+
+            var result = await AetherUdpProbe.CheckAsync();
+
+            foreach (var line in AetherUdpProbe.Describe(result))
+                Console.WriteLine("  " + line);
+
+            // Код выхода: 0 — UDP доходит; 1 — похоже, режется именно UDP; 2 — не пройти и по TCP.
+            return result.UdpAlive ? 0 : result.LooksUdpCut ? 1 : 2;
         }
 
         case "reset" or "сброс":
@@ -643,7 +656,7 @@ int Help()
     Console.WriteLine("  zy fix <сайт>  не открывается: пробует как есть, напрямую, через VPN");
     Console.WriteLine("               и записывает сработавший маршрут");
     Console.WriteLine("  zy dns       обзор DNS-провайдеров: что отвечает и что подменяется");
-    Console.WriteLine("  zy voice     голос Discord: адреса звука из его журнала против списка голоса —");
+    Console.WriteLine("  zy voice     голос Discord: адреса звука из журнала Discord против списка голоса —");
     Console.WriteLine("               что сторож окна дописал бы; ничего не пишет");
     Console.WriteLine("  zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
     Console.WriteLine("               наблюдение: соединения и правило к каждому, как раздел окна;");
@@ -658,10 +671,11 @@ int Help()
     Console.WriteLine("  zy report    отчёт для разбора архивом в reports\\: журналы, настройки, сеть,");
     Console.WriteLine("               диагностика, голос Discord, hosts, сторож серверов, наблюдение —");
     Console.WriteLine("               без ссылок подписок и ключей");
-    Console.WriteLine("  zy aether [info|check|reset|update [--check]|rollback]");
+    Console.WriteLine("  zy aether [info|check|probe|reset|update [--check]|rollback]");
     Console.WriteLine("               WARP на aether: диагностика (аргументы, порты, pt/, записи),");
-    Console.WriteLine("               проверка фактического выхода через SOCKS, сброс регистрации,");
-    Console.WriteLine("               обновление ядра с SHA-256 и откат; сеть — только у check/update");
+    Console.WriteLine("               проверка фактического выхода через SOCKS, пробник прямого UDP");
+    Console.WriteLine("               до краёв, сброс регистрации, обновление ядра с SHA-256 и откат;");
+    Console.WriteLine("               сеть — только у check/probe/update");
     Console.WriteLine();
     Console.WriteLine("Поднять и погасить движки можно самой программой:");
     Console.WriteLine("  Zephyron.exe --start");
