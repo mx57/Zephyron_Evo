@@ -1820,6 +1820,13 @@ public partial class VpnView : UserControl
             ? "Протокол и транспорт движка aether: MASQUE HTTP/2 и HTTP/3, WireGuard, gool, классический WARP-in-WARP и MASQUE-in-MASQUE"
             : "Свой файл WARP работает только профилем WireGuard — выбор транспорта недоступен";
 
+        // Память транспортов — как способы отвечали сторожу вживую: без неё
+        // видно только нынешний транспорт, а почему сторож выбрал именно его —
+        // в журнале. Свой файл всегда WireGuard, истории способов нет.
+        var wayStats = file is null ? WarpWayMemory.Describe(WarpWayMemory.Load(), DateTimeOffset.Now) : string.Empty;
+        WarpWayStats.Text = wayStats;
+        WarpWayStats.Visibility = wayStats.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+
         AetherScanButton.Content = AetherScanLabel(settings.AetherScanMode);
         AetherNoizeButton.Content = AetherNoizeLabel(settings.AetherNoize);
         AetherIpButton.Content = AetherIpLabel(settings.AetherIpVersion);

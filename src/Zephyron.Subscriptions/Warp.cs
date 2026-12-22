@@ -427,6 +427,23 @@ public static class Warp
         _ => "MASQUE, HTTP/2",
     };
 
+    /// <summary>
+    /// Профиль способа коротким словом — для строк статистики транспортов
+    /// (<see cref="WarpWayMemory.Describe"/>): восемь полных подписей в одну
+    /// строку не влезают, а короткие имена те же, что в разговоре о карточке.
+    /// </summary>
+    public static string ShortWay(int way) => Ways[Math.Clamp(way, 0, Ways.Count - 1)] switch
+    {
+        AetherProfile.MasqueH3 => "MASQUE H3",
+        AetherProfile.WireGuard => "WireGuard",
+        AetherProfile.GoolH2 => "gool H2",
+        AetherProfile.GoolH3 => "gool H3",
+        AetherProfile.GoolClassic => "gool классический",
+        AetherProfile.MimH2 => "MIM H2",
+        AetherProfile.MimH3 => "MIM H3",
+        _ => "MASQUE H2",
+    };
+
     /// <summary>Что передать движку в <c>--register</c> для профиля: одну запись или
     /// пару, которую движок заводит одной командой.
     /// </summary>

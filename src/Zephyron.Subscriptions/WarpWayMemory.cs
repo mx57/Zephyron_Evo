@@ -249,6 +249,79 @@ public static class WarpWayMemory
             && IsGood(map.GetValueOrDefault(way), now));
     }
 
+    /// <summary>
+    /// Статистика транспортов одной строкой для карточки WARP: кто недавно
+    /// отвечал, кто молчит и когда был последний исход. Способы без истории не
+    /// называются; пустая строка — истории нет вовсе.
+    /// </summary>
+    /// <remarks>
+    /// Слова согласованы с остальным разговором о живучести: «отвечает» — свежий
+    /// успех, «молчит» — свежий провал (те же критерии, что у порядка кандидатов),
+    /// всё старее <see cref="Cooldown"/> — нейтральные счётчики. Пишет карточка,
+    /// читать можно откуда угодно: файл один и тот же.
+    /// </remarks>
+    public static string Describe(IReadOnlyList<WarpWayStat> stats, DateTimeOffset now)
+    {
+        var parts = new List<string>();
+
+        foreach (var group in stats.GroupBy(stat => stat.Way).OrderBy(group => group.Key))
+        {
+            var one = group.First();
+
+            // Пустая запись ничего не говорит: счётчиков нет, исходов нет.
+            if (one.Successes == 0 && one.Failures == 0 && one.LastSuccessAt is null && one.LastFailAt is null)
+                continue;
+
+            var ago = Ago(one.LastSuccessAt is { } success && (one.LastFailAt is not { } fail || success > fail) ? success : one.LastFailAt, now);
+
+            parts.Add(IsGood(one, now)
+                ? $"{Warp.ShortWay(one.Way)}: отвечает — успех {ago} ({Plural(one.Successes, "успех", "успеха", "успехов")})"
+                : IsBad(one, now)
+                    ? $"{Warp.ShortWay(one.Way)}: молчит — провал {ago} ({Plural(one.Failures, "провал", "провала", "провалов")})"
+                    : $"{Warp.ShortWay(one.Way)}: {Plural(one.Successes, "успех", "успеха", "успехов")}, "
+                        + $"{Plural(one.Failures, "провал", "провала", "провалов")} — исход {ago}");
+        }
+
+        return string.Join("; ", parts);
+    }
+
+    /// <summary>Сколько прошло от исхода: «только что», «12 мин назад», «3 ч назад», «2 д назад».</summary>
+    private static string Ago(DateTimeOffset? at, DateTimeOffset now)
+    {
+        if (at is not { } moment)
+            return "давно";
+
+        var age = now - moment;
+
+        if (age < TimeSpan.FromMinutes(1))
+            return "только что";
+
+        if (age < TimeSpan.FromHours(1))
+            return $"{(int)age.TotalMinutes} мин назад";
+
+        if (age < TimeSpan.FromDays(1))
+            return $"{(int)age.TotalHours} ч назад";
+
+        return $"{(int)age.TotalDays} д назад";
+    }
+
+    /// <summary>Число с согласованным словом: «1 успех», «2 успеха», «5 успехов», «11 успехов», «21 успех».</summary>
+    private static string Plural(int n, string one, string few, string many)
+    {
+        var abs = Math.Abs(n) % 100;
+        var last = abs % 10;
+
+        if (abs is > 10 and < 20)
+            return $"{n} {many}";
+
+        return last switch
+        {
+            1 => $"{n} {one}",
+            >= 2 and <= 4 => $"{n} {few}",
+            _ => $"{n} {many}",
+        };
+    }
+
     private static int Count(JsonElement parent, string name)
     {
         if (parent.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var parsed) && parsed > 0)

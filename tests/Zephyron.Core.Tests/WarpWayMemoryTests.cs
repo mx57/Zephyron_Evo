@@ -231,4 +231,90 @@ public sealed class WarpWayMemoryTests
 
         Assert.Equal(Warp.NextWay(0, null), WarpWayMemory.NextCandidate(0, null, stats, Now));
     }
+
+    // ── Статистика транспортов строкой (карточка WARP) ────────────────────
+
+    [Fact]
+    public void Describe_shows_alive_and_dead_ways()
+    {
+        var stats = new[]
+        {
+            Stat(0, 3, 0, Now - TimeSpan.FromMinutes(12), null),
+            Stat(2, 0, 5, null, Now - TimeSpan.FromMinutes(26)),
+        };
+
+        var text = WarpWayMemory.Describe(stats, Now);
+
+        Assert.Contains("MASQUE H2: отвечает — успех 12 мин назад (3 успеха)", text);
+        Assert.Contains("WireGuard: молчит — провал 26 мин назад (5 провалов)", text);
+    }
+
+    [Fact]
+    public void Describe_marks_stale_history_by_counts()
+    {
+        // Исходы старее двух часов: ни «отвечает», ни «молчит» — только счётчики.
+        // Провал на 2 ч 5 мин — уже за кулдауном, ровно два часа ещё «молчит».
+        var stats = new[] { Stat(4, 2, 4, Now - TimeSpan.FromHours(3), Now - TimeSpan.FromMinutes(125)) };
+
+        var text = WarpWayMemory.Describe(stats, Now);
+
+        Assert.Contains("gool H3: 2 успеха, 4 провала — исход 2 ч назад", text);
+        Assert.DoesNotContain("отвечает", text);
+        Assert.DoesNotContain("молчит", text);
+    }
+
+    [Fact]
+    public void Describe_without_history_is_empty()
+    {
+        Assert.Empty(WarpWayMemory.Describe([], Now));
+    }
+
+    [Fact]
+    public void Describe_skips_records_with_nothing_to_say()
+    {
+        var stats = new[] { Stat(3, 0, 0, null, null) };
+
+        Assert.Empty(WarpWayMemory.Describe(stats, Now));
+    }
+
+    [Fact]
+    public void Describe_joins_ways_in_ladder_order()
+    {
+        var when = Now - TimeSpan.FromMinutes(5);
+        var stats = new[]
+        {
+            Stat(2, 0, 1, null, when),
+            Stat(0, 1, 0, when, null),
+        };
+
+        var text = WarpWayMemory.Describe(stats, Now);
+
+        Assert.StartsWith("MASQUE H2", text);
+        Assert.True(text.IndexOf("MASQUE H2", StringComparison.Ordinal) < text.IndexOf("WireGuard", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Describe_agrees_numbers_with_russian_grammar()
+    {
+        var stats = new[]
+        {
+            Stat(0, 1, 0, Now - TimeSpan.FromMinutes(1), null),   // отвечает: 1 успех
+            Stat(2, 1, 11, Now - TimeSpan.FromHours(3), Now - TimeSpan.FromMinutes(1)),  // молчит: 11 провалов
+            Stat(3, 21, 0, Now - TimeSpan.FromMinutes(2), null),  // отвечает: 21 успех
+        };
+
+        var text = WarpWayMemory.Describe(stats, Now);
+
+        Assert.Contains("(1 успех)", text);
+        Assert.Contains("(11 провалов)", text);
+        Assert.Contains("(21 успех)", text);
+    }
+
+    [Fact]
+    public void Describe_says_just_now_for_a_fresh_outcome()
+    {
+        var stats = new[] { Stat(0, 1, 0, Now - TimeSpan.FromSeconds(20), null) };
+
+        Assert.Contains("успех только что", WarpWayMemory.Describe(stats, Now));
+    }
 }

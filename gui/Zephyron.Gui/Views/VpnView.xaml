@@ -454,9 +454,14 @@
                         </HeaderedContentControl>
 
                         <HeaderedContentControl Style="{StaticResource Row}" Header="Транспорт">
-                            <Button x:Name="WarpWayButton" Style="{StaticResource Drop}" Click="OnWarpWayMenu"
-                                    AutomationProperties.Name="Транспорт aether"
-                                    ToolTip="Протокол и транспорт движка aether: MASQUE HTTP/2 и HTTP/3, WireGuard, gool (WireGuard в MASQUE), классический WARP-in-WARP и MASQUE-in-MASQUE" />
+                            <StackPanel>
+                                <Button x:Name="WarpWayButton" Style="{StaticResource Drop}" Click="OnWarpWayMenu"
+                                        AutomationProperties.Name="Транспорт aether"
+                                        ToolTip="Протокол и транспорт движка aether: MASQUE HTTP/2 и HTTP/3, WireGuard, gool (WireGuard в MASQUE), классический WARP-in-WARP и MASQUE-in-MASQUE" />
+                                <TextBlock x:Name="WarpWayStats" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                                           Margin="0,4,0,0" Visibility="Collapsed"
+                                           ToolTip="Память транспортов сторожа WARP (runtime\warp-ways.json): как способы подключения отвечали вживую — свежий успех «отвечает», свежий провал «молчит»" />
+                            </StackPanel>
                         </HeaderedContentControl>
 
                         <HeaderedContentControl Style="{StaticResource Row}" Header="Скан краёв">
