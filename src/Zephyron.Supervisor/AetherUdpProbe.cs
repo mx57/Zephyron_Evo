@@ -1,0 +1,276 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using Zephyron.Subscriptions;
+
+namespace Zephyron.Supervisor;
+
+/// <summary>Итог пробника UDP: какие края проверены и кто отвечал.</summary>
+/// <param name="Probed">Проверенные адреса краёв Cloudflare.</param>
+/// <param name="UdpAlive">Ответил ли хоть один край по UDP (Version Negotiation).</param>
+/// <param name="TcpAlive">Жив ли TCP до первого края; <c>null</c> — не проверялся (UDP и так жив).</param>
+public sealed record AetherUdpProbeResult(
+    IReadOnlyList<string> Probed,
+    bool UdpAlive,
+    bool? TcpAlive)
+{
+    /// <summary>UDP молчит, а TCP до края жив — режут, похоже, именно UDP.</summary>
+    public bool LooksUdpCut => !UdpAlive && TcpAlive == true;
+}
+
+/// <summary>
+/// Лёгкий пробник прямого UDP до краёв Cloudflare: QUIC-пакет с
+/// зарезервированной версией, на который сервер обязан ответить
+/// Version Negotiation (RFC 8999).
+/// </summary>
+/// <remarks>
+/// <para>
+/// Замер 19.12 (docs/aether.md §5.6): на сетях с порезкой UDP прямой WireGuard
+/// и классический WARP-in-WARP мертвы, а память транспортов узнаёт об этом
+/// только после трёх промахов на каждом. Пробник отвечает на тот же вопрос
+/// одним пакетом: дошёл ли UDP до края вообще. Отсюда и эвристика
+/// «QUIC мёртв — начинать с TCP-транспортов»: живой TCP при мёртвом UDP
+/// означает, что поднимутся только транспорты поверх HTTP/2.
+/// </para>
+/// <para>
+/// Сеть трогается только по явной команде (<c>zy aether probe</c>) или когда
+/// сторож WARP уже решил менять способ — тот же принцип, что у
+/// <see cref="AetherEgress"/>: без запроса при старте.
+/// </para>
+/// <para>
+/// Ответ узла WireGuard — молчание (такой протокол), поэтому пробник зовёт
+/// именно MASQUE-края из записей движка и запасные адреса диапазонов WARP;
+/// любой ответный байт означает «UDP доходит». Приём проверен на живом
+/// QUIC-сервере: край отвечает Version Negotiation (версия 0 в заголовке).
+/// Cloudflare режет трафик из диапазонов дата-центров, так что на машинах
+/// хостинг-провайдеров пробник может не дождаться ответа при живом UDP —
+/// это ограничение среды, а не метода.
+/// </para>
+/// </remarks>
+public static class AetherUdpProbe
+{
+    /// <summary>Сколько ждать ответа края на один пакет.</summary>
+    public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Запасные края: диапазоны WARP Cloudflare (162.159.192.0/24,
+    /// 162.159.198.x) на UDP-порту туннеля 2408 и на 443.
+    /// </summary>
+    public static IReadOnlyList<IPEndPoint> DefaultEdges { get; } =
+        Endpoints("162.159.192.1:2408", "162.159.192.1:443", "162.159.198.2:2408", "162.159.198.2:443");
+
+    /// <summary>Пакет-пробник с зарезервированной версией 0x1a2a3a4a (RFC 8999) и случайными идентификаторами.</summary>
+    public static byte[] VersionProbeDatagram()
+    {
+        return VersionProbeDatagram(RandomNumberGenerator.GetBytes(8), RandomNumberGenerator.GetBytes(5));
+    }
+
+    /// <summary>
+    /// Пакет-пробник с заданными идентификаторами: длинный заголовок QUIC
+    /// (Initial) с зарезервированной версией — сервер обязан ответить
+    /// Version Negotiation.
+    /// </summary>
+    public static byte[] VersionProbeDatagram(ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid)
+    {
+        var packet = new byte[1 + 4 + 1 + dcid.Length + 1 + scid.Length];
+
+        packet[0] = 0xC0;                       // длинный заголовок, тип Initial
+        packet[1] = 0x1A;                        // версия 0x1a2a3a4a — зарезервированная
+        packet[2] = 0x2A;
+        packet[3] = 0x3A;
+        packet[4] = 0x4A;
+        packet[5] = (byte)dcid.Length;
+        dcid.CopyTo(packet.AsSpan(6, dcid.Length));
+        packet[6 + dcid.Length] = (byte)scid.Length;
+        scid.CopyTo(packet.AsSpan(7 + dcid.Length, scid.Length));
+
+        return packet;
+    }
+
+    /// <summary>
+    /// Похоже ли на ответ Version Negotiation: длинный заголовок, версия 0
+    /// и хватает места хоть на одну версию в списке.
+    /// </summary>
+    public static bool LooksVersionNegotiation(ReadOnlySpan<byte> datagram) =>
+        datagram.Length >= 9
+        && (datagram[0] & 0x80) != 0
+        && datagram[1] == 0 && datagram[2] == 0 && datagram[3] == 0 && datagram[4] == 0;
+
+    /// <summary>
+    /// Края для пробника: назначенные краям Cloudflare адреса из записей
+    /// движка (<see cref="AetherIdentity.AssignedEndpoints"/>) плюс запасные
+    /// из диапазонов WARP, без повторов.
+    /// </summary>
+    /// <param name="workDir">Рабочий каталог движка; <c>null</c> — обычный <c>runtime\aether</c>.</param>
+    public static IReadOnlyList<IPEndPoint> Edges(string? workDir = null)
+    {
+        var edges = new List<IPEndPoint>();
+
+        foreach (var raw in AetherIdentity.AssignedEndpoints(workDir ?? AetherIdentity.DefaultDir))
+        {
+            if (TryEndpoint(raw, out var endpoint) && !edges.Exists(e => e.Equals(endpoint)))
+                edges.Add(endpoint);
+        }
+
+        foreach (var endpoint in DefaultEdges)
+        {
+            if (!edges.Exists(e => e.Equals(endpoint)))
+                edges.Add(endpoint);
+        }
+
+        // Порядок проб — ограничен: молчащая сеть платит по секунде за край.
+        return edges.Count > 6 ? [.. edges.Take(6)] : edges;
+    }
+
+    /// <summary>
+    /// Доходит ли прямой UDP хоть до одного края: пакет-пробник каждому и
+    /// любой ответный байт считается «живым».
+    /// </summary>
+    public static async Task<bool> UdpAliveAsync(
+        IReadOnlyList<IPEndPoint> endpoints,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var endpoint in endpoints)
+        {
+            if (await ProbeUdpAsync(endpoint, timeout ?? Timeout, cancellationToken) is { Length: > 0 })
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Жив ли TCP до края: контроль для различия «режут UDP» и «до Cloudflare не пройти вовсе».</summary>
+    public static async Task<bool> TcpAliveAsync(IPEndPoint endpoint, TimeSpan? timeout = null)
+    {
+        try
+        {
+            using var client = new TcpClient(endpoint.AddressFamily);
+            var connect = client.ConnectAsync(endpoint.Address, endpoint.Port);
+
+            await connect.WaitAsync(timeout ?? Timeout, CancellationToken.None);
+
+            return client.Connected;
+        }
+        catch (Exception ex) when (ex is SocketException or TimeoutException or OperationCanceledException or ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Полная проба: UDP по всем краям, а при молчании — TCP-контроль до
+    /// первого края, чтобы отличить порезку UDP от недоступности Cloudflare.
+    /// </summary>
+    /// <param name="workDir">Рабочий каталог движка для краёв из записей.</param>
+    /// <param name="endpoints">Свои края (для тестов); <c>null</c> — из <see cref="Edges"/>.</param>
+    public static async Task<AetherUdpProbeResult> CheckAsync(
+        string? workDir = null,
+        IReadOnlyList<IPEndPoint>? endpoints = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        var edges = endpoints ?? Edges(workDir);
+        bool udp = await UdpAliveAsync(edges, timeout, cancellationToken);
+
+        bool? tcp = null;
+
+        if (!udp && edges.Count > 0)
+            tcp = await TcpAliveAsync(edges[0], timeout);
+
+        return new AetherUdpProbeResult([.. edges.Select(edge => edge.ToString())], udp, tcp);
+    }
+
+    /// <summary>Строки для <c>zy aether probe</c> и журнала: края, вердикт и что из этого следует.</summary>
+    public static IReadOnlyList<string> Describe(AetherUdpProbeResult result)
+    {
+        var lines = new List<string>
+        {
+            "края: " + (result.Probed.Count == 0 ? "не определены" : string.Join(", ", result.Probed)),
+        };
+
+        if (result.UdpAlive)
+        {
+            lines.Add("прямой UDP до Cloudflare: доходит — край ответил Version Negotiation; "
+                + "UDP-транспорта WARP (WireGuard, HTTP/3) имеют смысл");
+        }
+        else if (result.TcpAlive == true)
+        {
+            lines.Add("прямой UDP до Cloudflare: молчит, TCP до края жив — похоже, режется именно UDP. "
+                + "QUIC и прямой WireGuard не поднимутся; HTTP/2-транспорта (MASQUE/gool/mim) останутся живыми");
+        }
+        else if (result.TcpAlive == false)
+        {
+            lines.Add("прямой UDP до Cloudflare: молчит, и TCP до края не отвечает — до Cloudflare не пройти "
+                + "и по TCP: дело не только в UDP");
+        }
+        else
+        {
+            lines.Add("прямой UDP до Cloudflare: молчит (TCP-контроль не выполнялся)");
+        }
+
+        return lines;
+    }
+
+    private static async Task<byte[]?> ProbeUdpAsync(IPEndPoint endpoint, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var client = new UdpClient(endpoint.AddressFamily);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            linked.CancelAfter(timeout);
+
+            await client.SendAsync(VersionProbeDatagram(), endpoint);
+
+            // Достаточно одного ответного байта: WireGuard молчит, MASQUE-край
+            // отвечает Version Negotiation — оба признака «UDP доходит».
+            var received = await client.ReceiveAsync(linked.Token);
+            return received.Buffer;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException)
+        {
+            // Windows поднимает ConnectionReset по ICMP «порт недостижим» — это то же «не доходит».
+            return null;
+        }
+    }
+
+    private static IReadOnlyList<IPEndPoint> Endpoints(params string[] raw)
+    {
+        var result = new List<IPEndPoint>();
+
+        foreach (var one in raw)
+        {
+            if (TryEndpoint(one, out var endpoint))
+                result.Add(endpoint);
+        }
+
+        return result;
+    }
+
+    /// <summary>Адрес края «ip:port» (IPv6 — в квадратных скобках); мусор не разбирается.</summary>
+    private static bool TryEndpoint(string? raw, out IPEndPoint endpoint)
+    {
+        endpoint = new IPEndPoint(IPAddress.None, 0);
+
+        var text = (raw ?? string.Empty).Trim();
+        var colon = text.LastIndexOf(':');
+
+        if (colon <= 0 || colon == text.Length - 1)
+            return false;
+
+        var host = text[..colon].Trim().Trim('[', ']');
+
+        if (!IPAddress.TryParse(host, out var address))
+            return false;
+
+        if (!int.TryParse(text[(colon + 1)..].Trim(), out var port) || port is < 1 or > 65535)
+            return false;
+
+        endpoint = new IPEndPoint(address, port);
+        return true;
+    }
+}

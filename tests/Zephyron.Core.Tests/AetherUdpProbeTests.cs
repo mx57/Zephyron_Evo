@@ -1,0 +1,211 @@
+using System.Net;
+using System.Net.Sockets;
+using Zephyron.Subscriptions;
+using Zephyron.Supervisor;
+using Xunit;
+
+namespace Zephyron.Core.Tests;
+
+/// <summary>
+/// Пробник UDP до краёв Cloudflare: форма пакета-пробника, распознавание
+/// Version Negotiation, живость по петле и края из записей движка.
+/// </summary>
+public sealed class AetherUdpProbeTests
+{
+    private static readonly TimeSpan Wait = TimeSpan.FromMilliseconds(400);
+
+    private static string TempDir() => Path.Combine(Path.GetTempPath(), "aether-probe-" + Guid.NewGuid().ToString("N"));
+
+    private static IPEndPoint Loopback(int port) => new(IPAddress.Loopback, port);
+
+    // ── Пакет-пробник и ответ Version Negotiation ────────────────────────
+
+    [Fact]
+    public void Probe_datagram_is_a_long_header_with_reserved_version()
+    {
+        var dcid = new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 };
+        var scid = new byte[] { 9, 8, 7, 6, 5 };
+
+        var packet = AetherUdpProbe.VersionProbeDatagram(dcid, scid);
+
+        Assert.Equal(1 + 4 + 1 + dcid.Length + 1 + scid.Length, packet.Length);
+        Assert.Equal(0xC0, packet[0]);                                    // длинный заголовок (Initial)
+        Assert.Equal(new byte[] { 0x1A, 0x2A, 0x3A, 0x4A }, packet[1..5]); // зарезервированная версия
+        Assert.Equal(8, packet[5]);                                       // длина DCID
+        Assert.Equal(dcid, packet[6..14]);
+        Assert.Equal(5, packet[14]);                                      // длина SCID
+        Assert.Equal(scid, packet[15..]);
+    }
+
+    [Theory]
+    [InlineData("DE00000000000504030201")]   // ответ живого QUIC-сервера: версия 0
+    [InlineData("DE0000000000050403020101")]  // и с версиями в списке
+    public void Version_negotiation_answers_are_recognized(string hex)
+    {
+        Assert.True(AetherUdpProbe.LooksVersionNegotiation(Convert.FromHexString(hex)));
+    }
+
+    [Theory]
+    [InlineData("40000000")]                 // короткий заголовок
+    [InlineData("DE00000001")]                // версия не ноль
+    [InlineData("DE0000")]                    // обрывок
+    [InlineData("")]
+    public void Other_packets_are_not_version_negotiation(string hex)
+    {
+        Assert.False(AetherUdpProbe.LooksVersionNegotiation(Convert.FromHexString(hex)));
+    }
+
+    // ── Живость UDP по петле: отвечает или молчит ────────────────────────
+
+    [Fact]
+    public async Task Udp_is_alive_when_edge_answers()
+    {
+        using var edge = new UdpClient(Loopback(0));
+
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+        var answering = Task.Run(async () =>
+        {
+            var received = await edge.ReceiveAsync();
+
+            // Ответ Version Negotiation: длинный заголовок, версия 0, дальше
+            // эхо нашего идентификатора.
+            var reply = new byte[] { 0xDE, 0, 0, 0, 0, 8 }.Concat(received.Buffer[6..14]).ToArray();
+            await edge.SendAsync(reply, received.RemoteEndPoint);
+        });
+
+        Assert.True(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
+
+        await answering;
+    }
+
+    [Fact]
+    public async Task Udp_is_dead_when_edge_silent()
+    {
+        // Живой, но молчащий край — так выглядит порезка UDP: пакет ушёл, ответа нет.
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        Assert.False(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
+    }
+
+    // ── Полная проба: вердикт отличает порезку UDP от недоступности ─────
+
+    [Fact]
+    public async Task Silent_udp_with_live_tcp_is_reported_as_udp_cut()
+    {
+        using var udp = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)udp.Client.LocalEndPoint!;
+
+        using var tcp = new TcpListener(IPAddress.Loopback, endpoint.Port);
+        tcp.Start();
+
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);
+
+        Assert.False(result.UdpAlive);
+        Assert.True(result.TcpAlive);
+        Assert.True(result.LooksUdpCut);
+        Assert.Contains("режется именно UDP", string.Join(' ', AetherUdpProbe.Describe(result)));
+    }
+
+    [Fact]
+    public async Task Silent_udp_and_tcp_is_not_reported_as_udp_cut()
+    {
+        // Всё молчит — до Cloudflare не пройти вовсе, про порезку UDP сказать нельзя.
+        using var udp = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)udp.Client.LocalEndPoint!;
+
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);
+
+        Assert.False(result.UdpAlive);
+        Assert.False(result.TcpAlive);
+        Assert.False(result.LooksUdpCut);
+        Assert.Contains("дело не только в UDP", string.Join(' ', AetherUdpProbe.Describe(result)));
+    }
+
+    [Fact]
+    public async Task Answering_udp_does_not_need_the_tcp_control()
+    {
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        var answering = Task.Run(async () =>
+        {
+            var received = await edge.ReceiveAsync();
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+        });
+
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);
+
+        Assert.True(result.UdpAlive);
+        Assert.Null(result.TcpAlive);
+        Assert.False(result.LooksUdpCut);
+        Assert.Contains("доходит", string.Join(' ', AetherUdpProbe.Describe(result)));
+
+        await answering;
+    }
+
+    // ── Края пробника: записи движка и запасные адреса ───────────────────
+
+    [Fact]
+    public void Assigned_endpoints_are_read_from_identity_and_lastconn()
+    {
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+
+        File.WriteAllText(Path.Combine(dir, "aether-masque.toml"),
+            "device_id = \"x\"\nassigned_endpoint = \"162.159.192.7:2408\"\n");
+        File.WriteAllText(Path.Combine(dir, "aether-masque-lastconn.toml"),
+            "assigned_endpoint = \"162.159.193.9:443\"\n");
+        File.WriteAllText(Path.Combine(dir, "aether.toml"), "wg_private_key = \"x\"\n");
+
+        var endpoints = AetherIdentity.AssignedEndpoints(dir);
+
+        // Порядок файлов в каталоге отдан файловой системе — проверяем состав.
+        Assert.Equal(2, endpoints.Count);
+        Assert.Contains("162.159.192.7:2408", endpoints);
+        Assert.Contains("162.159.193.9:443", endpoints);
+    }
+
+    [Fact]
+    public void Assigned_endpoints_without_the_dir_are_empty()
+    {
+        Assert.Empty(AetherIdentity.AssignedEndpoints(Path.Combine(TempDir(), "нет-каталога")));
+    }
+
+    [Fact]
+    public void Edges_take_records_first_and_fall_back_to_defaults()
+    {
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "aether-masque.toml"), "assigned_endpoint = \"162.159.192.7:2408\"\n");
+
+        var edges = AetherUdpProbe.Edges(dir);
+
+        Assert.Equal("162.159.192.7:2408", edges[0].ToString());
+        Assert.Equal(5, edges.Count);  // край из записи + четыре запасных, без повторов
+
+        foreach (var fallback in AetherUdpProbe.DefaultEdges)
+            Assert.Contains(fallback, edges);
+    }
+
+    [Fact]
+    public void Edges_ignore_garbage_endpoints()
+    {
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "aether-masque.toml"), "assigned_endpoint = \"не адрес\"\n");
+
+        var edges = AetherUdpProbe.Edges(dir);
+
+        Assert.Equal(4, edges.Count);
+        Assert.All(edges, edge => Assert.Equal(AddressFamily.InterNetwork, edge.AddressFamily));
+    }
+
+    [Fact]
+    public void Default_edges_are_the_warp_ranges()
+    {
+        Assert.Equal(
+            new[] { "162.159.192.1:2408", "162.159.192.1:443", "162.159.198.2:2408", "162.159.198.2:443" },
+            AetherUdpProbe.DefaultEdges.Select(edge => edge.ToString()));
+    }
+}

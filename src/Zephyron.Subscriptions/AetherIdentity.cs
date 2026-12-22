@@ -53,6 +53,50 @@ public static class AetherIdentity
     /// <summary>Путь записи WireGuard в рабочем каталоге движка при запуске из корня установки.</summary>
     public static string DefaultWarpPath => Path.Combine(DefaultDir, WarpFile);
 
+    /// <summary>
+    /// Края Cloudflare из записей движка: <c>assigned_endpoint</c> из всех TOML
+    /// рабочего каталога — записей и кэша последних рабочих краёв. Для пробника
+    /// UDP: мерить живость прямого UDP лучше по тем краям, где движок уже был.
+    /// </summary>
+    public static IReadOnlyList<string> AssignedEndpoints(string workDir)
+    {
+        try
+        {
+            if (!Directory.Exists(workDir))
+                return [];
+
+            var result = new List<string>();
+
+            foreach (var file in Directory.EnumerateFiles(workDir, "*.toml"))
+            {
+                string text;
+
+                try
+                {
+                    text = File.ReadAllText(file);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                // Кэш последних рабочих краёв короче записи (TryRead требует 50
+                // символов полноты) — здесь достаточно и пары строк.
+                if (FieldValue(text, "assigned_endpoint") is { Length: > 0 } endpoint
+                    && !result.Contains(endpoint, StringComparer.Ordinal))
+                {
+                    result.Add(endpoint);
+                }
+            }
+
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
     /// <summary>Жива ли запись MASQUE: без неё движок пойдёт регистрироваться.</summary>
     public static bool HasValidMasque(string workDir) => ValidMasque(MasquePath(workDir));
 
