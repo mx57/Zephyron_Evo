@@ -99,7 +99,7 @@ public sealed class AetherUdpProbeTests
         using var tcp = new TcpListener(IPAddress.Loopback, endpoint.Port);
         tcp.Start();
 
-        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait, tcpEndpoints: [endpoint]);
 
         Assert.False(result.UdpAlive);
         Assert.True(result.TcpAlive);
@@ -114,7 +114,7 @@ public sealed class AetherUdpProbeTests
         using var udp = new UdpClient(Loopback(0));
         var endpoint = (IPEndPoint)udp.Client.LocalEndPoint!;
 
-        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait, tcpEndpoints: [endpoint]);
 
         Assert.False(result.UdpAlive);
         Assert.False(result.TcpAlive);
@@ -207,5 +207,64 @@ public sealed class AetherUdpProbeTests
         Assert.Equal(
             new[] { "162.159.192.1:2408", "162.159.192.1:443", "162.159.198.2:2408", "162.159.198.2:443" },
             AetherUdpProbe.DefaultEdges.Select(edge => edge.ToString()));
+    }
+
+    // ── TCP-контроль: HTTPS-порт 443, а не UDP-порт 2408 ─────────────────
+
+    [Fact]
+    public void Tcp_control_moves_edge_addresses_to_port_443()
+    {
+        // Порт 2408 по TCP у Cloudflare закрыт: контроль должен идти на 443.
+        var edges = new[]
+        {
+            new IPEndPoint(IPAddress.Parse("162.159.192.1"), 2408),
+            new IPEndPoint(IPAddress.Parse("162.159.192.1"), 443),
+            new IPEndPoint(IPAddress.Parse("162.159.192.7"), 2408),
+        };
+
+        var control = AetherUdpProbe.TcpControlEndpoints(edges);
+
+        Assert.Equal(new[] { "162.159.192.1:443", "162.159.192.7:443" }, control.Select(endpoint => endpoint.ToString()));
+    }
+
+    [Fact]
+    public void Tcp_control_for_default_edges_has_only_https_addresses()
+    {
+        var control = AetherUdpProbe.TcpControlEndpoints(AetherUdpProbe.DefaultEdges);
+
+        Assert.Equal(new[] { "162.159.192.1:443", "162.159.198.2:443" }, control.Select(endpoint => endpoint.ToString()));
+    }
+
+    [Fact]
+    public async Task Tcp_is_alive_when_at_least_one_control_endpoint_answers()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var live = (IPEndPoint)listener.LocalEndpoint;
+
+        using var silent = new UdpClient(Loopback(0));
+        var dead = (IPEndPoint)silent.Client.LocalEndPoint!;
+
+        Assert.True(await AetherUdpProbe.TcpAliveAsync([dead, live], Wait));
+        Assert.False(await AetherUdpProbe.TcpAliveAsync([dead], Wait));
+    }
+
+    [Fact]
+    public async Task Check_with_silent_udp_and_live_control_reports_udp_cut()
+    {
+        // UDP-порт 2408 молчит и по TCP (как у настоящего края), но HTTPS-контроль
+        // в этом тесте подменён живым адресом — вердикт «режется UDP».
+        using var udp = new UdpClient(Loopback(0));
+        var edge = (IPEndPoint)udp.Client.LocalEndPoint!;
+
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var control = (IPEndPoint)tcp.LocalEndpoint;
+
+        var result = await AetherUdpProbe.CheckAsync(endpoints: [edge], timeout: Wait, tcpEndpoints: [control]);
+
+        Assert.False(result.UdpAlive);
+        Assert.True(result.TcpAlive);
+        Assert.True(result.LooksUdpCut);
     }
 }

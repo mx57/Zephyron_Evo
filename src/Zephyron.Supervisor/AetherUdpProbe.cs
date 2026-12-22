@@ -140,15 +140,59 @@ public static class AetherUdpProbe
         return false;
     }
 
-    /// <summary>Жив ли TCP до края: контроль для различия «режут UDP» и «до Cloudflare не пройти вовсе».</summary>
-    public static async Task<bool> TcpAliveAsync(IPEndPoint endpoint, TimeSpan? timeout = null)
+    /// <summary>
+    /// Жив ли TCP до края: контроль для различия «режут UDP» и «до Cloudflare
+    /// не пройти вовсе». Порты 2408 и другие порты WARP по TCP обычно закрыты,
+    /// поэтому контроль идёт по HTTPS-порту 443 на адресах краёв (см.
+    /// <see cref="TcpControlEndpoints"/>).
+    /// </summary>
+    public static async Task<bool> TcpAliveAsync(IPEndPoint endpoint, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        await ProbeTcpAsync(endpoint, timeout ?? Timeout, cancellationToken).ConfigureAwait(false);
+
+    /// <summary>Жив ли TCP хотя бы до одного из контрольных адресов; пробы идут разом.</summary>
+    public static async Task<bool> TcpAliveAsync(
+        IReadOnlyList<IPEndPoint> endpoints,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (endpoints.Count == 0)
+            return false;
+
+        var wait = timeout ?? Timeout;
+        var results = await Task.WhenAll(endpoints.Select(endpoint => ProbeTcpAsync(endpoint, wait, cancellationToken))).ConfigureAwait(false);
+
+        return results.Any(alive => alive);
+    }
+
+    /// <summary>
+    /// Контрольные TCP-адреса для пробника: адреса краёв на порту 443, а не на
+    /// их UDP-порту (2408/443). Порт 2408 по TCP у Cloudflare закрыт, и старая
+    /// проверка первого края давала ложный вердикт «до Cloudflare не пройти» на
+    /// сети с порезкой UDP.
+    /// </summary>
+    public static IReadOnlyList<IPEndPoint> TcpControlEndpoints(IReadOnlyList<IPEndPoint> edges)
+    {
+        var result = new List<IPEndPoint>();
+
+        foreach (var edge in edges)
+        {
+            var https = edge.Port == 443 ? edge : new IPEndPoint(edge.Address, 443);
+
+            if (!result.Exists(endpoint => endpoint.Equals(https)))
+                result.Add(https);
+        }
+
+        return result;
+    }
+
+    private static async Task<bool> ProbeTcpAsync(IPEndPoint endpoint, TimeSpan timeout, CancellationToken cancellationToken)
     {
         try
         {
             using var client = new TcpClient(endpoint.AddressFamily);
-            var connect = client.ConnectAsync(endpoint.Address, endpoint.Port);
+            var connect = client.ConnectAsync(endpoint.Address, endpoint.Port, cancellationToken).AsTask();
 
-            await connect.WaitAsync(timeout ?? Timeout, CancellationToken.None);
+            await connect.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
 
             return client.Connected;
         }
@@ -159,16 +203,19 @@ public static class AetherUdpProbe
     }
 
     /// <summary>
-    /// Полная проба: UDP по всем краям, а при молчании — TCP-контроль до
-    /// первого края, чтобы отличить порезку UDP от недоступности Cloudflare.
+    /// Полная проба: UDP по всем краям, а при молчании — TCP-контроль по HTTPS
+    /// (порт 443) на адресах краёв, чтобы отличить порезку UDP от недоступности
+    /// Cloudflare.
     /// </summary>
     /// <param name="workDir">Рабочий каталог движка для краёв из записей.</param>
     /// <param name="endpoints">Свои края (для тестов); <c>null</c> — из <see cref="Edges"/>.</param>
+    /// <param name="tcpEndpoints">Свои адреса TCP-контроля (для тестов); <c>null</c> — <see cref="TcpControlEndpoints"/>.</param>
     public static async Task<AetherUdpProbeResult> CheckAsync(
         string? workDir = null,
         IReadOnlyList<IPEndPoint>? endpoints = null,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<IPEndPoint>? tcpEndpoints = null)
     {
         var edges = endpoints ?? Edges(workDir);
         bool udp = await UdpAliveAsync(edges, timeout, cancellationToken);
@@ -176,7 +223,7 @@ public static class AetherUdpProbe
         bool? tcp = null;
 
         if (!udp && edges.Count > 0)
-            tcp = await TcpAliveAsync(edges[0], timeout);
+            tcp = await TcpAliveAsync(tcpEndpoints ?? TcpControlEndpoints(edges), timeout, cancellationToken).ConfigureAwait(false);
 
         return new AetherUdpProbeResult([.. edges.Select(edge => edge.ToString())], udp, tcp);
     }
