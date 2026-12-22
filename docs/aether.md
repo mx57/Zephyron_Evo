@@ -815,6 +815,9 @@ WARP-in-WARP на сети с порезкой UDP не находят узел 
   отвечать, но мимо WARP (движок откатился на прямую сеть) — для человека это
   утечка, а не успех. Строка проверки WARP помечает «— трафик идёт мимо WARP»;
   строка носителя (Tor/Psiphon) метки не получает: там warp=off — норма.
+  `AetherEgressResult.Passed(expectWarp)` и `AetherEgressPair.Ok` требуют ещё
+  и разрешённую политикой страну, и `warp=on` для WARP — `zy aether check`
+  возвращает 1 при нарушении `--exit-loc` или утечке мимо WARP.
 
 Тесты: `WarpWayMemoryTests` (порядок, cooldown, круг, UDP-подозрение),
 `WarpWatchTests` (пауза по режиму скана), `AetherRuResilienceTests`

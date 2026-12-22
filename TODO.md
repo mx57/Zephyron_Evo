@@ -124,6 +124,12 @@ Actions репозитория.
       провал пишется, успех после провала не подавляется); `ResetRecorded`
       очищает кэш и отметку пробника при «Стереть память транспортов».
       Тесты: `WarpWayMemoryTests` +1, `WarpWatchTests` +5. `69153de`
+- [x] **Проверка выхода не проходит при утечке и нарушении политики** —
+      `AetherEgressResult.Passed(expectWarp)`: трасса, разрешённая страна и
+      `warp=on` для WARP; `AetherEgressPair.Ok` требует его от WARP и
+      носителя, `zy aether check` возвращает 1 при нарушении `--exit-loc`
+      или `warp=off` у WARP; носитель с `warp=off` и разрешённой страной
+      проходит. Тесты: `AetherRuResilienceTests` +2. `a44c82e`
 
 ## Почему именно это
 
