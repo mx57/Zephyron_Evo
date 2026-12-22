@@ -301,7 +301,7 @@ async Task<int> Watch(List<string> options)
                 journal = false;
                 break;
             default:
-                Console.Error.WriteLine($"не знаю «{options[i]}". zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
+                Console.Error.WriteLine($"не знаю «{options[i]}». zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
                 return 2;
         }
     }
@@ -656,7 +656,7 @@ int Help()
     Console.WriteLine("  zy fix <сайт>  не открывается: пробует как есть, напрямую, через VPN");
     Console.WriteLine("               и записывает сработавший маршрут");
     Console.WriteLine("  zy dns       обзор DNS-провайдеров: что отвечает и что подменяется");
-    Console.WriteLine("  zy voice     голос Discord: адреса звука из журнала Discord против списка голоса —");
+    Console.WriteLine("  zy voice     голос Discord: адреса звука из его журнала против списка голоса —");
     Console.WriteLine("               что сторож окна дописал бы; ничего не пишет");
     Console.WriteLine("  zy watch [--seconds N] [--process имя.exe] [--routed] [--no-log] [--force]");
     Console.WriteLine("               наблюдение: соединения и правило к каждому, как раздел окна;");
