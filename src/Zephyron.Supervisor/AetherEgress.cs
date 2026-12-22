@@ -17,7 +17,12 @@ public sealed record AetherTrace(string Ip, string Loc, string Colo, bool Warp, 
 /// <param name="Allowed">Политика <c>--exit-loc</c> пуста — <c>null</c>; иначе прошла ли страна.</param>
 public sealed record AetherEgressResult(AetherTrace? Trace, string? Error, bool? Allowed)
 {
+    /// <summary>Трассировка получена (без оценки политики и утечки).</summary>
     public bool Ok => Trace is not null && Error is null;
+
+    /// <summary>Проверка пройдена: трасса есть, страна в политике, а для WARP ещё и <c>warp=on</c>.</summary>
+    public bool Passed(bool expectWarp = false) =>
+        Ok && Allowed != false && (!expectWarp || Trace!.Warp);
 }
 
 /// <summary>Проверка обоих выходов: самого WARP и, если выбран, носителя Tor/Psiphon.</summary>
@@ -27,7 +32,8 @@ public sealed record AetherEgressPair(
     string? CarrierPolicy,
     string CarrierLabel)
 {
-    public bool Ok => Warp.Ok && (Carrier?.Ok ?? true);
+    /// <summary>Оба выхода прошли проверку: WARP не мимо WARP, политика стран соблюдена.</summary>
+    public bool Ok => Warp.Passed(expectWarp: true) && (Carrier?.Passed() ?? true);
 }
 
 /// <summary>

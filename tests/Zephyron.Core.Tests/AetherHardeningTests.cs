@@ -300,6 +300,7 @@ public sealed class AetherHardeningTests : IDisposable
         var denied = await AetherEgress.CheckAsync(12345, "DE,SE", handler:
             new FakeHandler(() => Json(200, TraceDe.Replace("loc=de", "loc=nl"))));
         Assert.True(denied.Ok);
+        Assert.False(denied.Passed());
         Assert.False(denied.Allowed);
         Assert.Contains("НЕ входит", AetherEgress.Describe(denied));
 
@@ -350,6 +351,7 @@ public sealed class AetherHardeningTests : IDisposable
         Assert.Null(direct.Carrier);
         Assert.Null(direct.CarrierPolicy);
         Assert.False(direct.Warp.Allowed);
+        Assert.False(direct.Ok);
         Assert.Contains("НЕ входит", AetherEgress.Describe(direct.Warp));
     }
 

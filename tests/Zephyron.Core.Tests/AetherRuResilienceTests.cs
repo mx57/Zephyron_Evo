@@ -33,8 +33,8 @@ public sealed class AetherRuResilienceTests
 
     // ── Вердикт «warp=off»: выход есть, но мимо WARP ──────────────────────
 
-    private static AetherEgressResult Result(bool warp) =>
-        new(new AetherTrace("203.0.113.10", warp ? "DE" : "RU", "FRA", warp, "ip=203.0.113.10\nloc=" + (warp ? "de" : "ru")), null, null);
+    private static AetherEgressResult Result(bool warp, bool? allowed = null) =>
+        new(new AetherTrace("203.0.113.10", warp ? "DE" : "RU", "FRA", warp, "ip=203.0.113.10\nloc=" + (warp ? "de" : "ru")), null, allowed);
 
     [Fact]
     public void Warp_off_line_is_flagged_as_a_leak()
@@ -72,6 +72,29 @@ public sealed class AetherRuResilienceTests
 
         var carrierLine = Assert.Single(lines, line => line.StartsWith("Носитель", StringComparison.Ordinal));
         Assert.DoesNotContain("мимо WARP", carrierLine);
+    }
+
+    [Fact]
+    public void Pair_fails_on_warp_leak_and_policy_violation()
+    {
+        var ok = Result(warp: true, allowed: true);
+        var denied = Result(warp: true, allowed: false);
+        var leaked = Result(warp: false, allowed: true);
+
+        Assert.True(new AetherEgressPair(ok, null, null, "обычный WARP").Ok);
+        Assert.False(new AetherEgressPair(denied, null, null, "обычный WARP").Ok);
+        Assert.False(new AetherEgressPair(leaked, null, null, "обычный WARP").Ok);
+        Assert.False(new AetherEgressPair(ok, denied, null, "Тор").Ok);
+    }
+
+    [Fact]
+    public void Carrier_warp_off_is_normal_but_policy_is_checked()
+    {
+        var warp = Result(warp: true, allowed: true);
+        var carrier = Result(warp: false, allowed: true);
+
+        Assert.True(new AetherEgressPair(warp, carrier, "DE", "Psiphon").Ok);
+        Assert.False(new AetherEgressPair(warp, carrier with { Allowed = false }, "DE", "Psiphon").Ok);
     }
 
     // ── Пресет «Сети РФ»: одним нажатием — настройки под DPI/ТСПУ ─────────
