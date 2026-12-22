@@ -103,7 +103,7 @@ public sealed class AetherUdpProbeTests
         {
             var received = await edge.ReceiveAsync();
             await Task.Delay(50);
-            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8 }, received.RemoteEndPoint);
         });
 
         var watch = System.Diagnostics.Stopwatch.StartNew();
@@ -111,6 +111,45 @@ public sealed class AetherUdpProbeTests
         watch.Stop();
 
         Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(600), $"проба заняла {watch.Elapsed.TotalMilliseconds:0} мс");
+
+        await answering;
+    }
+
+    [Fact]
+    public async Task Udp_is_dead_when_edge_replies_with_garbage()
+    {
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        var answering = Task.Run(async () =>
+        {
+            var received = await edge.ReceiveAsync();
+
+            // Старый ложный признак — короткий обрывок без Version Negotiation.
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+        });
+
+        Assert.False(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
+
+        await answering;
+    }
+
+    [Fact]
+    public async Task Udp_waits_for_version_negotiation_after_garbage()
+    {
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        var answering = Task.Run(async () =>
+        {
+            var received = await edge.ReceiveAsync();
+
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+            await Task.Delay(30);
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8 }, received.RemoteEndPoint);
+        });
+
+        Assert.True(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
 
         await answering;
     }
@@ -170,7 +209,7 @@ public sealed class AetherUdpProbeTests
         var answering = Task.Run(async () =>
         {
             var received = await edge.ReceiveAsync();
-            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 8, 1, 2, 3, 4, 5, 6, 7, 8 }, received.RemoteEndPoint);
         });
 
         var result = await AetherUdpProbe.CheckAsync(endpoints: [endpoint], timeout: Wait);

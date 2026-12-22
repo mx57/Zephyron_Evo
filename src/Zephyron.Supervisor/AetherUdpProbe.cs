@@ -40,8 +40,9 @@ public sealed record AetherUdpProbeResult(
 /// <para>
 /// Ответ узла WireGuard — молчание (такой протокол), поэтому пробник зовёт
 /// именно MASQUE-края из записей движка и запасные адреса диапазонов WARP;
-/// любой ответный байт означает «UDP доходит». Приём проверен на живом
-/// QUIC-сервере: край отвечает Version Negotiation (версия 0 в заголовке).
+/// засчитывается только Version Negotiation (версия 0 в длинном заголовке) от
+/// целевого края — случайный пакет на локальный порт не даёт ложного «UDP
+/// доходит». Приём проверен на живом QUIC-сервере.
 /// Cloudflare режет трафик из диапазонов дата-центров, так что на машинах
 /// хостинг-провайдеров пробник может не дождаться ответа при живом UDP —
 /// это ограничение среды, а не метода.
@@ -124,7 +125,7 @@ public static class AetherUdpProbe
 
     /// <summary>
     /// Доходит ли прямой UDP хоть до одного края: пакет-пробник каждому и
-    /// любой ответный байт считается «живым».
+    /// ответ Version Negotiation от целевого края считается «живым».
     /// </summary>
     public static async Task<bool> UdpAliveAsync(
         IReadOnlyList<IPEndPoint> endpoints,
@@ -289,15 +290,21 @@ public static class AetherUdpProbe
         try
         {
             using var client = new UdpClient(endpoint.AddressFamily);
+            client.Connect(endpoint);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             linked.CancelAfter(timeout);
 
-            await client.SendAsync(VersionProbeDatagram(), endpoint);
+            await client.SendAsync(VersionProbeDatagram(), cancellationToken);
 
-            // Достаточно одного ответного байта: WireGuard молчит, MASQUE-край
-            // отвечает Version Negotiation — оба признака «UDP доходит».
-            var received = await client.ReceiveAsync(linked.Token);
-            return received.Buffer;
+            // Подключённый сокет отбрасывает пакеты с чужих адресов, а мусор от
+            // самого края не засчитываем: ждём Version Negotiation до срока.
+            while (true)
+            {
+                var received = await client.ReceiveAsync(linked.Token);
+
+                if (LooksVersionNegotiation(received.Buffer))
+                    return received.Buffer;
+            }
         }
         catch (OperationCanceledException)
         {
