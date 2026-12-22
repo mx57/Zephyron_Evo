@@ -1,11 +1,14 @@
+using Zephyron.Core;
+using Zephyron.Proxy;
+using Zephyron.Subscriptions;
 using Zephyron.Supervisor;
 using Xunit;
 
 namespace Zephyron.Core.Tests;
 
 /// <summary>
-/// Живучесть WARP в сетях, режущих отдельные транспорты: маркеры неудачи скана движка
-/// и честный вердикт «warp=off» у проверки выхода.
+/// Живучесть WARP в сетях, режущих отдельные транспорты: маркеры неудачи скана движка,
+/// честный вердикт «warp=off» у проверки выхода и пресет «Сети РФ».
 /// </summary>
 public sealed class AetherRuResilienceTests
 {
@@ -69,6 +72,57 @@ public sealed class AetherRuResilienceTests
 
         var carrierLine = Assert.Single(lines, line => line.StartsWith("Носитель", StringComparison.Ordinal));
         Assert.DoesNotContain("мимо WARP", carrierLine);
+    }
+
+    // ── Пресет «Сети РФ»: одним нажатием — настройки под DPI/ТСПУ ─────────
+
+    private static AetherWiring Wiring() => new(21841, null, ExitThroughDetour: false);
+
+    [Fact]
+    public void Ru_preset_sets_fragment_noize_and_exit_loc()
+    {
+        var before = new AppSettings();
+        var after = AetherRuPreset.Apply(before);
+
+        Assert.True(after.AetherFragment);
+        Assert.Equal("firewall", after.AetherNoize);
+        Assert.Equal("!RU", after.AetherExitLoc);
+    }
+
+    [Fact]
+    public void Ru_preset_touches_nothing_else()
+    {
+        // Скан, кэш краёв, разрез WireGuard и фрагменты остаются как были:
+        // пресет прикрывает подпись TLS и страну края, а не переворачивает настройки.
+        var before = new AppSettings { AetherScanMode = "verified", AetherCacheEdges = false, AetherFragmentWireguard = true };
+        var after = AetherRuPreset.Apply(before);
+
+        Assert.Equal("verified", after.AetherScanMode);
+        Assert.False(after.AetherCacheEdges);
+        Assert.True(after.AetherFragmentWireguard);
+    }
+
+    [Fact]
+    public void Ru_preset_values_reach_the_engine()
+    {
+        var settings = AetherRuPreset.Apply(new AppSettings());
+
+        // Политика стран выхода проходит нормализацию как есть.
+        Assert.Equal("!RU", AetherService.NormalizeExitLoc(settings.AetherExitLoc));
+
+        var args = AetherService.Arguments(Warp.AetherProfile.MasqueH2, settings, Wiring(), ipv6: false);
+
+        Assert.Contains("--fragment", args);
+        Assert.Equal("firewall", Pair(args, "--noize"));
+        Assert.Equal("!RU", Pair(args, "--exit-loc"));
+    }
+
+    private static string Pair(IReadOnlyList<string> args, string flag)
+    {
+        var index = args.ToList().IndexOf(flag);
+
+        Assert.True(index >= 0 && index + 1 < args.Count, $"нет флага {flag}");
+        return args[index + 1];
     }
 }
 

@@ -475,6 +475,12 @@
                                     AutomationProperties.Name="Версия IP aether" />
                         </HeaderedContentControl>
 
+                        <HeaderedContentControl Style="{StaticResource Row}" Header="Пресет устойчивости">
+                            <Button x:Name="AetherRuPresetButton" Style="{StaticResource Drop}" Content="Сети РФ"
+                                    Click="OnAetherRuPreset" AutomationProperties.Name="Пресет для сетей РФ"
+                                    ToolTip="Один клик для сетей с DPI/ТСПУ: разрез TLS-приветствия, шум firewall и страны выхода без RU (!RU). Остальные настройки не трогает; транспорт подбирает сторож по памяти и пробнику" />
+                        </HeaderedContentControl>
+
                         <HeaderedContentControl Style="{StaticResource Row}" Header="Резать TLS-приветствие">
                             <ToggleButton x:Name="AetherFragmentToggle" Style="{StaticResource CardCheck}"
                                           Click="OnAetherFragment" AutomationProperties.Name="Разрез TLS-приветствия"
