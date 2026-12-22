@@ -693,6 +693,9 @@ public sealed record AppSettings
     /// <summary>Группы с обменом ключами (<c>--tls-key-shares</c>).</summary>
     public string AetherTlsKeyShares { get; init; } = "";
 
+    /// <summary>Сколько байт паддинга просить у сервера (<c>--tls-server-padding</c>), 0–65535; 0 — не передавать (Chrome просит 6000).</summary>
+    public int AetherTlsServerPadding { get; init; }
+
     /// <summary>ALPS: new или old (<c>--tls-alps</c>); пусто — не предлагать.</summary>
     public string AetherTlsAlps { get; init; } = "";
 

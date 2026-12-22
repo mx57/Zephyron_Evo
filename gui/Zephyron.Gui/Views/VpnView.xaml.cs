@@ -1866,6 +1866,8 @@ public partial class VpnView : UserControl
         AetherTlsGroupsBox.Text = settings.AetherTlsGroups ?? string.Empty;
         AetherTlsSigalgsBox.Text = settings.AetherTlsSigalgs ?? string.Empty;
         AetherTlsKeySharesBox.Text = settings.AetherTlsKeyShares ?? string.Empty;
+        AetherTlsServerPaddingBox.Text = settings.AetherTlsServerPadding > 0
+            ? Math.Clamp(settings.AetherTlsServerPadding, 1, 65535).ToString(CultureInfo.InvariantCulture) : string.Empty;
         AetherTlsAlpsButton.Content = AetherAlpsLabel(settings.AetherTlsAlps);
         AetherDisableGreaseToggle.IsChecked = settings.AetherDisableGrease;
         AetherDisableOcspToggle.IsChecked = settings.AetherDisableOcspStapling;
@@ -3441,6 +3443,25 @@ public partial class VpnView : UserControl
                 next = current with { AetherTlsKeyShares = text };
                 message = text.Length == 0 ? "TLS key shares: умолчание движка." : "TLS key shares сохранены.";
                 break;
+            case "AetherTlsServerPadding":
+            {
+                if (text.Length == 0 || text == "0")
+                {
+                    next = current with { AetherTlsServerPadding = 0 };
+                    message = "Паддинг TLS: движок не просит.";
+                    break;
+                }
+
+                if (!TryParseInt(text, 1, 65535, out var padding))
+                {
+                    RejectAetherField("Паддинг TLS — целое число байт от 1 до 65535 или 0 (не просить; Chrome просит 6000).");
+                    return;
+                }
+
+                next = current with { AetherTlsServerPadding = padding };
+                message = $"Паддинг TLS: {padding} байт.";
+                break;
+            }
             case "AetherValidateSecs":
                 if (text.Length == 0)
                     text = "12";

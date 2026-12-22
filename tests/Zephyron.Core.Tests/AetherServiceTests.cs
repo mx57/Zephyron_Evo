@@ -196,6 +196,7 @@ public sealed class AetherServiceTests : IDisposable
             AetherTlsGroups = "X25519:P-256",
             AetherTlsKeyShares = "X25519",
             AetherTlsSigalgs = "ecdsa_secp256r1_sha256",
+            AetherTlsServerPadding = 6000,
             AetherTlsAlps = "new",
             AetherDisableGrease = true,
             AetherDisableOcspStapling = true,
@@ -230,6 +231,7 @@ public sealed class AetherServiceTests : IDisposable
         Assert.Equal(new[] { "--tls-groups", "X25519:P-256" }, Pair(args, "--tls-groups"));
         Assert.Equal(new[] { "--tls-key-shares", "X25519" }, Pair(args, "--tls-key-shares"));
         Assert.Equal(new[] { "--tls-sigalgs", "ecdsa_secp256r1_sha256" }, Pair(args, "--tls-sigalgs"));
+        Assert.Equal(new[] { "--tls-server-padding", "6000" }, Pair(args, "--tls-server-padding"));
         Assert.Equal(new[] { "--tls-alps", "new" }, Pair(args, "--tls-alps"));
         Assert.Contains("--disable-grease", args);
         Assert.Contains("--disable-ocsp-stapling", args);
@@ -240,6 +242,21 @@ public sealed class AetherServiceTests : IDisposable
         Assert.Equal(new[] { "--validate-secs", "20" }, Pair(args, "--validate-secs"));
         Assert.Equal(new[] { "--startup-secs", "45" }, Pair(args, "--startup-secs"));
         Assert.Equal(new[] { "--reconnect-secs", "5" }, Pair(args, "--reconnect-secs"));
+    }
+
+    [Fact]
+    public void TlsServerPaddingIsPassedOnlyWhenPositiveAndClamped()
+    {
+        var off = AetherService.Arguments(Warp.AetherProfile.MasqueH2, new AppSettings(), Wiring(), ipv6: false);
+        Assert.DoesNotContain("--tls-server-padding", off);
+
+        var chrome = AetherService.Arguments(Warp.AetherProfile.MasqueH2,
+            new AppSettings { AetherTlsServerPadding = 6000 }, Wiring(), ipv6: false);
+        Assert.Equal(new[] { "--tls-server-padding", "6000" }, Pair(chrome, "--tls-server-padding"));
+
+        var huge = AetherService.Arguments(Warp.AetherProfile.MasqueH3,
+            new AppSettings { AetherTlsServerPadding = 99999 }, Wiring(), ipv6: false);
+        Assert.Equal(new[] { "--tls-server-padding", "65535" }, Pair(huge, "--tls-server-padding"));
     }
 
     /// <summary>TLS 1.2-настройки не едут в H3: QUIC несёт только TLS 1.3.</summary>
@@ -460,6 +477,7 @@ public sealed class AetherServiceTests : IDisposable
                 AetherTlsGroups = "X25519",
                 AetherTlsSigalgs = "ecdsa_secp256r1_sha256",
                 AetherTlsKeyShares = "X25519",
+                AetherTlsServerPadding = 6000,
                 AetherTlsAlps = "new",
                 AetherDisableGrease = true,
                 AetherDisableOcspStapling = true,
@@ -513,6 +531,7 @@ public sealed class AetherServiceTests : IDisposable
             Assert.Equal(custom.AetherTlsGroups, loaded.AetherTlsGroups);
             Assert.Equal(custom.AetherTlsSigalgs, loaded.AetherTlsSigalgs);
             Assert.Equal(custom.AetherTlsKeyShares, loaded.AetherTlsKeyShares);
+            Assert.Equal(custom.AetherTlsServerPadding, loaded.AetherTlsServerPadding);
             Assert.Equal(custom.AetherTlsAlps, loaded.AetherTlsAlps);
             Assert.Equal(custom.AetherDisableGrease, loaded.AetherDisableGrease);
             Assert.Equal(custom.AetherDisableOcspStapling, loaded.AetherDisableOcspStapling);

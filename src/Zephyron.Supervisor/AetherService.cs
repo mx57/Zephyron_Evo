@@ -764,6 +764,12 @@ public sealed class AetherService : SupervisedService
             args.Add(sigalgs);
         }
 
+        if (ok("--tls-server-padding") && settings.AetherTlsServerPadding > 0)
+        {
+            args.Add("--tls-server-padding");
+            args.Add(Math.Clamp(settings.AetherTlsServerPadding, 1, 65535).ToString(CultureInfo.InvariantCulture));
+        }
+
         var alps = settings.AetherTlsAlps?.Trim().ToLowerInvariant();
         if (ok("--tls-alps") && alps is "new" or "old")
         {

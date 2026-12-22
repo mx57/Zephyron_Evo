@@ -768,6 +768,11 @@
                                 <TextBox x:Name="AetherTlsKeySharesBox" Tag="AetherTlsKeyShares" FontFamily="{DynamicResource MonoFont}"
                                          LostFocus="OnAetherFieldLostFocus" KeyDown="OnAetherFieldKey" Margin="0,0,0,8"
                                          AutomationProperties.Name="TLS key shares" />
+                                <TextBlock Style="{StaticResource Caption}" Text="Паддинг TLS: байт, 0 — не просить (Chrome просит 6000)" Margin="0,0,0,3" />
+                                <TextBox x:Name="AetherTlsServerPaddingBox" Tag="AetherTlsServerPadding" FontFamily="{DynamicResource MonoFont}"
+                                         LostFocus="OnAetherFieldLostFocus" KeyDown="OnAetherFieldKey" Margin="0,0,0,8"
+                                         AutomationProperties.Name="Паддинг TLS, байт"
+                                         ToolTip="Сколько байт паддинга просить у сервера (--tls-server-padding, 0–65535): 6000 — как Chrome" />
 
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
                                     <TextBlock Style="{StaticResource Caption}" Text="ALPS" VerticalAlignment="Center" Margin="0,0,8,0" />
