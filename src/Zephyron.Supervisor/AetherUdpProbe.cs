@@ -131,11 +131,36 @@ public static class AetherUdpProbe
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
     {
-        foreach (var endpoint in endpoints)
+        if (endpoints.Count == 0)
+            return false;
+
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var wait = timeout ?? Timeout;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var pending = endpoints.Select(endpoint => ProbeUdpAsync(endpoint, wait, linked.Token)).ToList();
+
+        while (pending.Count > 0)
         {
-            if (await ProbeUdpAsync(endpoint, timeout ?? Timeout, cancellationToken) is { Length: > 0 })
+            var done = await Task.WhenAny(pending).ConfigureAwait(false);
+            pending.Remove(done);
+
+            if (await done.ConfigureAwait(false) is { Length: > 0 })
+            {
+                // Края пробуются разом: первый ответ снимает ожидание остальных,
+                // иначе молчащие края держали бы вердикт до конца срока каждый.
+                linked.Cancel();
+
+                if (pending.Count > 0)
+                    await Task.WhenAll(pending).ConfigureAwait(false);
+
                 return true;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
         }
+
+        cancellationToken.ThrowIfCancellationRequested();
 
         return false;
     }
@@ -274,7 +299,7 @@ public static class AetherUdpProbe
             var received = await client.ReceiveAsync(linked.Token);
             return received.Buffer;
         }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
         {
             return null;
         }

@@ -88,6 +88,45 @@ public sealed class AetherUdpProbeTests
         Assert.False(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
     }
 
+    [Fact]
+    public async Task Udp_probes_edges_in_parallel_and_stops_at_first_answer()
+    {
+        // Молчащий край идёт первым: последовательный обход ждал бы его полный
+        // срок, параллельный отвечает сразу, как только ответил второй край.
+        using var silent = new UdpClient(Loopback(0));
+        var dead = (IPEndPoint)silent.Client.LocalEndPoint!;
+
+        using var edge = new UdpClient(Loopback(0));
+        var live = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        var answering = Task.Run(async () =>
+        {
+            var received = await edge.ReceiveAsync();
+            await Task.Delay(50);
+            await edge.SendAsync(new byte[] { 0xDE, 0, 0, 0, 0, 0 }, received.RemoteEndPoint);
+        });
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(await AetherUdpProbe.UdpAliveAsync([dead, live], TimeSpan.FromSeconds(1)));
+        watch.Stop();
+
+        Assert.True(watch.Elapsed < TimeSpan.FromMilliseconds(600), $"проба заняла {watch.Elapsed.TotalMilliseconds:0} мс");
+
+        await answering;
+    }
+
+    [Fact]
+    public async Task Udp_probe_honours_cancellation()
+    {
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+        using var cancel = new CancellationTokenSource();
+        cancel.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            AetherUdpProbe.UdpAliveAsync([endpoint], TimeSpan.FromSeconds(1), cancel.Token));
+    }
+
     // ── Полная проба: вердикт отличает порезку UDP от недоступности ─────
 
     [Fact]
