@@ -1,6 +1,8 @@
+using System.Net.Sockets;
 using Zephyron.Core;
 using Zephyron.Proxy;
 using Zephyron.Subscriptions;
+using Zephyron.Supervisor;
 
 namespace Zephyron.Gui;
 
@@ -29,6 +31,12 @@ namespace Zephyron.Gui;
 /// скана (thorough/verified/ironclad): смена до конца скана роняла бы способ, который ещё
 /// поднимался бы.
 /// </para>
+/// <para>
+/// 22.12 — перед самой сменой сторож спрашивает пробник прямого UDP
+/// (<see cref="AetherUdpProbe"/>): «UDP молчит, TCP жив» — вердикт порезки UDP, и
+/// QUIC-/WireGuard-способы уходят в конец очереди сразу, а не после трёх промахов
+/// на каждом. Эвристика «QUIC мёртв — начинать с TCP-транспортов» из банка идей.
+/// </para>
 /// </remarks>
 internal static class WarpWatch
 {
@@ -46,6 +54,12 @@ internal static class WarpWatch
     private static bool _switched;
     private static DateTimeOffset _lastSwitch = DateTimeOffset.MinValue;
     private static readonly Queue<DateTimeOffset> Switches = new();
+
+    /// <summary>Момент последнего пробника: сеть трогается не чаще раза в 15 минут — вердикт живёт в памяти два часа.</summary>
+    private static DateTimeOffset _probedAt = DateTimeOffset.MinValue;
+
+    /// <summary>Как часто пробник трогает сеть при смене способа.</summary>
+    private static readonly TimeSpan ProbeEvery = TimeSpan.FromMinutes(15);
 
     /// <summary>Исходы, уже записанные в память: писать файл на каждый удачный круг незачем.</summary>
     private static readonly Dictionary<int, (bool Outcome, DateTimeOffset At)> Recorded = new();
@@ -67,7 +81,7 @@ internal static class WarpWatch
 
             try
             {
-                Round();
+                await Round().ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -76,7 +90,7 @@ internal static class WarpWatch
         }
     }
 
-    private static void Round()
+    private static async Task Round()
     {
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
@@ -106,6 +120,11 @@ internal static class WarpWatch
         if (!Due(health, DateTimeOffset.Now, _lastSwitch, Switches, Pause(settings)) || !PhysicalNetwork.Up())
             return;
 
+        // Прежде чем менять способ — пробник прямого UDP. «UDP мёртв, TCP жив» —
+        // вердикт порезки UDP: QUIC и WireGuard здесь не поднимутся, и начинать
+        // надо с TCP-транспортов, а не тратить по три промаха на каждый мёртвый.
+        await ProbeBeforeSwitchAsync().ConfigureAwait(false);
+
         var stats = WarpWayMemory.Load();
         int next = WarpWayMemory.NextCandidate(way, settings.AetherCarrierMode, stats, DateTimeOffset.Now);
         Warp.WriteWay(next);
@@ -131,6 +150,48 @@ internal static class WarpWatch
             return;
 
         AetherRestartNote.Write($"WARP не отвечал ({health.Failures} проверок подряд) — способ {Warp.DescribeWay(next)}");
+    }
+
+    /// <summary>
+    /// Пробник прямого UDP перед сменой способа: молчащий UDP при живом TCP
+    /// записывает провал всем QUIC-/WireGuard-способам (они уйдут в конец очереди
+    /// на два часа), живой UDP при мёртвом TCP — наоборот, HTTP/2. Оба живы или
+    /// оба мертвы — подсказки нет, перебор идёт как шёл.
+    /// </summary>
+    private static async Task ProbeBeforeSwitchAsync()
+    {
+        if (DateTimeOffset.Now - _probedAt < ProbeEvery)
+            return;
+
+        // Отмечаем до пробы: не смог спросить — следующая попытка не раньше чем
+        // через четверть часа, а не на каждой смене способа.
+        _probedAt = DateTimeOffset.Now;
+
+        AetherUdpProbeResult result;
+
+        try
+        {
+            result = await AetherUdpProbe.CheckAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is SocketException or ObjectDisposedException or OperationCanceledException or TimeoutException or System.IO.IOException)
+        {
+            // Сеть не ответила пробнику — это не приговор способам, просто нет подсказки.
+            return;
+        }
+
+        var delayed = WarpWayMemory.WaysDelayedByProbe(result.UdpAlive, result.TcpAlive);
+
+        if (delayed.Count == 0)
+            return;
+
+        foreach (int way in delayed)
+            WarpWayMemory.Record(way, success: false);
+
+        // Одной строкой в журнал — почему следующие кандидаты пойдут мимо живых
+        // по вердикту способов: без неё порядок выглядел бы необъяснимым.
+        Journal.Write("WARP", result.UdpAlive
+            ? "пробник UDP: до краёв жив, а TCP не отвечает — HTTP/2-транспорта отодвинуты в конец очереди на два часа"
+            : "пробник UDP: прямой UDP до краёв молчит при живом TCP — HTTP/3, WireGuard и классический gool отодвинуты в конец очереди на два часа");
     }
 
     /// <summary>

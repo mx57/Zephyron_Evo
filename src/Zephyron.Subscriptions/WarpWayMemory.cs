@@ -47,6 +47,48 @@ public static class WarpWayMemory
     /// <summary>Номер классического WARP-in-WARP в <see cref="Warp.Ways"/>: как и WireGuard, требует прямого UDP.</summary>
     public static int GoolClassicWay { get; } = Warp.Ways.ToList().IndexOf(Warp.AetherProfile.GoolClassic);
 
+    /// <summary>
+    /// Способы, которым нужен прямой UDP до края Cloudflare: QUIC-транспорта (HTTP/3)
+    /// и WireGuard. На сетях с порезкой UDP (<see cref="LooksUdpBlocked"/>) они не
+    /// поднимутся вовсе — их и отодвигает пробник перед сменой способа.
+    /// </summary>
+    public static IReadOnlyList<int> UdpWays { get; } =
+        Enumerable.Range(0, Warp.Ways.Count)
+            .Where(way => Warp.Ways[way] is Warp.AetherProfile.MasqueH3 or Warp.AetherProfile.WireGuard
+                or Warp.AetherProfile.GoolH3 or Warp.AetherProfile.GoolClassic or Warp.AetherProfile.MimH3)
+            .ToList();
+
+    /// <summary>
+    /// Способы, чьё внешнее соединение идёт по TCP (HTTP/2): MASQUE, gool и
+    /// MASQUE-in-MASQUE на H2. Обратный случай пробника — живой UDP при мёртвом
+    /// TCP — отодвигает уже их.
+    /// </summary>
+    public static IReadOnlyList<int> TcpWays { get; } =
+        Enumerable.Range(0, Warp.Ways.Count)
+            .Where(way => Warp.Ways[way] is Warp.AetherProfile.MasqueH2 or Warp.AetherProfile.GoolH2 or Warp.AetherProfile.MimH2)
+            .ToList();
+
+    /// <summary>
+    /// Какие способы отодвинуть по вердикту пробника UDP: молчащий UDP при живом
+    /// TCP — признак порезки UDP, в конец уходят QUIC и WireGuard; живой UDP при
+    /// мёртвом TCP — наоборот, HTTP/2. Оба живы или оба мертвы — пробник ничего
+    /// не подсказывает, перебор решает сам (возвращается пустой список).
+    /// </summary>
+    /// <remarks>
+    /// Возврат — не запрет, а запись провала в память: способы уйдут в конец
+    /// очереди на <see cref="Cooldown"/>, а не исчезнут из круга.
+    /// </remarks>
+    public static IReadOnlyList<int> WaysDelayedByProbe(bool udpAlive, bool? tcpAlive)
+    {
+        if (!udpAlive && tcpAlive == true)
+            return UdpWays;
+
+        if (udpAlive && tcpAlive == false)
+            return TcpWays;
+
+        return [];
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     private sealed record FileShape(IReadOnlyList<WarpWayStat> Stats);
@@ -148,6 +190,9 @@ public static class WarpWayMemory
     /// <summary>
     /// Следующий способ с учётом памяти: круг по порядку <see cref="Order"/>; без
     /// памяти — в точности <see cref="Warp.NextWay"/> (файла нет — поведение прежнее).
+    /// Нынешний способ недавно падал, а за ним в круге стоят такие же мёртвые
+    /// (пробник отодвигает их пачкой) — кандидат перепрыгивает к первому живому
+    /// или нейтральному; мёртвые все — круг идёт как прежде.
     /// </summary>
     public static int NextCandidate(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now)
     {
@@ -164,7 +209,26 @@ public static class WarpWayMemory
         var position = ordered.IndexOf(way);
 
         // Текущий способ не входит в круг (несовместим с носителем) — прежний порядок.
-        return position < 0 ? Warp.NextWay(way, mode) : ordered[(position + 1) % ordered.Count];
+        if (position < 0)
+            return Warp.NextWay(way, mode);
+
+        var map = stats.GroupBy(stat => stat.Way).ToDictionary(group => group.Key, group => group.First());
+
+        // Мёртвый способ отодвинут в конец, но за ним в круге могут стоять такие же
+        // мёртвые: с мёртвого — к первому не-мёртвому кандидату, «QUIC мёртв —
+        // начинать с TCP-транспортов». Живых нет — перепроверять мёртвых по кругу.
+        if (IsBad(map.GetValueOrDefault(way), now))
+        {
+            for (int step = 1; step < ordered.Count; step++)
+            {
+                var candidate = ordered[(position + step) % ordered.Count];
+
+                if (!IsBad(map.GetValueOrDefault(candidate), now))
+                    return candidate;
+            }
+        }
+
+        return ordered[(position + 1) % ordered.Count];
     }
 
     /// <summary>

@@ -151,4 +151,84 @@ public sealed class WarpWayMemoryTests
         var withTcp = bothUdp.Append(Stat(3, 1, 0, alive, null)).ToList();
         Assert.True(WarpWayMemory.LooksUdpBlocked(withTcp, Now));
     }
+
+    // ── Пробник UDP: отнесение способов к транспорту и вердикт (22.12) ────
+
+    [Fact]
+    public void Udp_and_tcp_ways_split_the_whole_circle()
+    {
+        // Ни один способ не попадает в оба списка.
+        Assert.Empty(WarpWayMemory.UdpWays.Intersect(WarpWayMemory.TcpWays));
+
+        // Вместе — весь круг, без дыр и повторов.
+        Assert.Equal(
+            Enumerable.Range(0, Warp.Ways.Count),
+            WarpWayMemory.UdpWays.Concat(WarpWayMemory.TcpWays).OrderBy(way => way));
+
+        // Прямой WireGuard и классический WARP-in-WARP живут в UDP-списке.
+        Assert.Contains(Warp.WireGuardWay, WarpWayMemory.UdpWays);
+        Assert.Contains(WarpWayMemory.GoolClassicWay, WarpWayMemory.UdpWays);
+    }
+
+    [Fact]
+    public void Udp_ways_are_quic_and_wireguard_by_profile()
+    {
+        Assert.Equal(
+            new[]
+            {
+                Warp.AetherProfile.MasqueH3, Warp.AetherProfile.WireGuard, Warp.AetherProfile.GoolH3,
+                Warp.AetherProfile.GoolClassic, Warp.AetherProfile.MimH3,
+            }.OrderBy(profile => profile),
+            WarpWayMemory.UdpWays.Select(way => Warp.Ways[way]).OrderBy(profile => profile));
+
+        Assert.Equal(
+            new[] { Warp.AetherProfile.MasqueH2, Warp.AetherProfile.GoolH2, Warp.AetherProfile.MimH2 }
+                .OrderBy(profile => profile),
+            WarpWayMemory.TcpWays.Select(way => Warp.Ways[way]).OrderBy(profile => profile));
+    }
+
+    [Fact]
+    public void Dead_udp_with_live_tcp_delays_the_udp_ways() =>
+        Assert.Equal(WarpWayMemory.UdpWays, WarpWayMemory.WaysDelayedByProbe(udpAlive: false, tcpAlive: true));
+
+    [Fact]
+    public void Live_udp_with_dead_tcp_delays_the_tcp_ways() =>
+        Assert.Equal(WarpWayMemory.TcpWays, WarpWayMemory.WaysDelayedByProbe(udpAlive: true, tcpAlive: false));
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(false, false)]
+    public void Any_other_verdict_delays_nothing(bool udpAlive, bool? tcpAlive) =>
+        Assert.Empty(WarpWayMemory.WaysDelayedByProbe(udpAlive, tcpAlive));
+
+    [Fact]
+    public void Probe_verdict_walks_the_candidate_onto_the_live_transport()
+    {
+        var file = TempFile();
+
+        // Сторож сменил способ — пробник сказал «UDP режется»: QUIC- и WireGuard-способы
+        // разом уходят в конец, и перебор продолжается по TCP.
+        foreach (int way in WarpWayMemory.WaysDelayedByProbe(udpAlive: false, tcpAlive: true))
+            WarpWayMemory.Record(way, success: false, file, Now - TimeSpan.FromMinutes(1));
+
+        var stats = WarpWayMemory.Load(file);
+
+        // С мёртвого WireGuard — сразу TCP, а не такой же мёртвый QUIC следом в круге.
+        var fromWireGuard = WarpWayMemory.NextCandidate(Warp.WireGuardWay, null, stats, Now);
+        Assert.Contains(fromWireGuard, WarpWayMemory.TcpWays);
+
+        // И дальше по кругу — тоже TCP, пока живые есть.
+        Assert.Contains(WarpWayMemory.NextCandidate(fromWireGuard, null, stats, Now), WarpWayMemory.TcpWays);
+    }
+
+    [Fact]
+    public void When_every_way_is_bad_the_plain_circle_stays()
+    {
+        var when = Now - TimeSpan.FromMinutes(1);
+        var stats = Enumerable.Range(0, Warp.Ways.Count).Select(way => Stat(way, 0, 1, null, when)).ToArray();
+
+        Assert.Equal(Warp.NextWay(0, null), WarpWayMemory.NextCandidate(0, null, stats, Now));
+    }
 }
