@@ -859,7 +859,7 @@
                                             ToolTip="Запрос к cloudflare.com/cdn-cgi/trace через второй SOCKS-выход носителя (Tor/Psiphon внутри WARP)" />
                                     <Button x:Name="AetherResetButton" Style="{StaticResource SmallButton}" Content="Сбросить регистрацию"
                                             Click="OnAetherReset" Margin="0,0,10,8"
-                                            ToolTip="Удалить файлы записей WARP в runtime\\aether — движок зарегистрируется заново" />
+                                            ToolTip="Удалить файлы записей WARP в runtime\aether — движок зарегистрируется заново" />
                                     <Button x:Name="AetherUdpProbeButton" Style="{StaticResource SmallButton}" Content="Проба UDP до краёв"
                                             Click="OnAetherUdpProbe" Margin="0,0,10,8"
                                             AutomationProperties.Name="Проба прямого UDP до краёв Cloudflare"
@@ -873,7 +873,7 @@
                                             ToolTip="Спросить GitHub CluvexStudio/Aether о последнем выпуске ядра (aether-windows-x86_64.zip)" />
                                     <Button x:Name="AetherUpdateApplyButton" Style="{StaticResource SmallButton}" Content="Обновить ядро"
                                             Click="OnAetherUpdateApply" Margin="0,0,10,8" Visibility="Collapsed"
-                                            ToolTip="Скачать выпуск, проверить SHA-256 и флаги по --help, заменить engines\\aether вместе с pt/ и LICENSES/" />
+                                            ToolTip="Скачать выпуск, проверить SHA-256 и флаги по --help, заменить engines\aether вместе с pt/ и LICENSES/" />
                                     <Button x:Name="AetherRollbackButton" Style="{StaticResource SmallButton}" Content="Откатить ядро"
                                             Click="OnAetherRollback" Margin="0,0,10,8" Visibility="Collapsed"
                                             ToolTip="Вернуть прошлое ядро aether из резервной копии" />
