@@ -1,3 +1,4 @@
+using System.IO;
 using Zephyron.Core;
 using Zephyron.Proxy;
 using Zephyron.Subscriptions;
@@ -90,5 +91,133 @@ public sealed class WarpWatchTests
     public void Verified_scan_gets_seven_minutes()
     {
         Assert.Equal(TimeSpan.FromMinutes(7), WarpWatch.Pause(new AppSettings { AetherScanMode = "verified" }));
+    }
+
+    // ── Память транспортов: порядок записи и кэш сторожа ──────────────────
+
+    private static string TempFile() =>
+        Path.Combine(Path.GetTempPath(), "warp-watch-" + Guid.NewGuid().ToString("N") + ".json");
+
+    private static void Cleanup(string file)
+    {
+        WarpWatch.ResetRecorded();
+
+        if (File.Exists(file))
+            File.Delete(file);
+    }
+
+    [Fact]
+    public void Failure_of_the_current_way_is_recorded_before_choosing_the_next()
+    {
+        var file = TempFile();
+
+        try
+        {
+            WarpWatch.ResetRecorded();
+            WarpWatch.RememberAll([3], success: true, at: Now - TimeSpan.FromMinutes(5), path: file);
+            WarpWatch.RememberAll([0], success: false, at: Now, path: file);
+
+            var stats = WarpWayMemory.Load(file);
+
+            Assert.Contains(stats, stat => stat.Way == 0 && stat.Failures == 1);
+            Assert.Equal(3, WarpWatch.PlanNext(0, null, stats, Now));
+        }
+        finally
+        {
+            Cleanup(file);
+        }
+    }
+
+    [Fact]
+    public void Repeated_failure_in_a_later_round_is_recorded()
+    {
+        var file = TempFile();
+
+        try
+        {
+            WarpWatch.ResetRecorded();
+            WarpWatch.RememberAll([2], success: false, at: Now, path: file);
+            WarpWatch.RememberAll([2], success: false, at: Now.AddMinutes(10), path: file);
+
+            var stat = Assert.Single(WarpWayMemory.Load(file));
+
+            Assert.Equal(2, stat.Failures);
+            Assert.Equal(Now.AddMinutes(10), stat.LastFailAt);
+        }
+        finally
+        {
+            Cleanup(file);
+        }
+    }
+
+    [Fact]
+    public void Probe_and_current_failure_in_the_same_round_count_once()
+    {
+        var file = TempFile();
+
+        try
+        {
+            WarpWatch.ResetRecorded();
+            var udp = WarpWayMemory.UdpWays;
+
+            WarpWatch.RememberAll(udp, success: false, at: Now, path: file);
+            WarpWatch.RememberAll([udp[0]], success: false, at: Now, path: file);
+
+            var stat = Assert.Single(WarpWayMemory.Load(file), item => item.Way == udp[0]);
+
+            Assert.Equal(1, stat.Failures);
+        }
+        finally
+        {
+            Cleanup(file);
+        }
+    }
+
+    [Fact]
+    public void Success_after_probe_failure_is_recorded_immediately()
+    {
+        var file = TempFile();
+
+        try
+        {
+            WarpWatch.ResetRecorded();
+            WarpWatch.RememberAll([2], success: true, at: Now - TimeSpan.FromMinutes(5), path: file);
+            WarpWatch.RememberAll([2], success: false, at: Now, path: file);
+            WarpWatch.RememberAll([2], success: true, at: Now.AddSeconds(1), path: file);
+
+            var stat = Assert.Single(WarpWayMemory.Load(file));
+
+            Assert.Equal(2, stat.Successes);
+            Assert.Equal(1, stat.Failures);
+            Assert.Equal(Now.AddSeconds(1), stat.LastSuccessAt);
+        }
+        finally
+        {
+            Cleanup(file);
+        }
+    }
+
+    [Fact]
+    public void ResetRecorded_lets_success_be_written_again_after_forget()
+    {
+        var file = TempFile();
+
+        try
+        {
+            WarpWatch.ResetRecorded();
+            WarpWatch.RememberAll([2], success: true, at: Now, path: file);
+            WarpWatch.RememberAll([2], success: true, at: Now.AddMinutes(1), path: file);
+
+            Assert.Equal(1, Assert.Single(WarpWayMemory.Load(file)).Successes);
+
+            WarpWatch.ResetRecorded();
+            WarpWatch.RememberAll([2], success: true, at: Now.AddMinutes(2), path: file);
+
+            Assert.Equal(2, Assert.Single(WarpWayMemory.Load(file)).Successes);
+        }
+        finally
+        {
+            Cleanup(file);
+        }
     }
 }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Sockets;
 using Zephyron.Core;
 using Zephyron.Proxy;
@@ -62,7 +63,10 @@ internal static class WarpWatch
     private static readonly TimeSpan ProbeEvery = TimeSpan.FromMinutes(15);
 
     /// <summary>Исходы, уже записанные в память: писать файл на каждый удачный круг незачем.</summary>
-    private static readonly Dictionary<int, (bool Outcome, DateTimeOffset At)> Recorded = new();
+    private static readonly Dictionary<(string Path, int Way), (bool Outcome, DateTimeOffset At)> Recorded = new();
+
+    /// <summary>Защищает <see cref="Recorded"/> и <see cref="_probedAt"/>: сторож идёт в фоне, сброс — из окна.</summary>
+    private static readonly object RecordLock = new();
 
     public static void Start()
     {
@@ -120,23 +124,28 @@ internal static class WarpWatch
         if (!Due(health, DateTimeOffset.Now, _lastSwitch, Switches, Pause(settings)) || !PhysicalNetwork.Up())
             return;
 
+        var now = DateTimeOffset.Now;
+
+        // Провал текущего способа — до выбора следующего: иначе NextCandidate
+        // видит его нейтральным и берёт соседа по кругу вместо живого способа.
+        Remember(way, success: false, at: now);
+
         // Прежде чем менять способ — пробник прямого UDP. «UDP мёртв, TCP жив» —
         // вердикт порезки UDP: QUIC и WireGuard здесь не поднимутся, и начинать
         // надо с TCP-транспортов, а не тратить по три промаха на каждый мёртвый.
-        await ProbeBeforeSwitchAsync().ConfigureAwait(false);
+        await ProbeBeforeSwitchAsync(now).ConfigureAwait(false);
 
         var stats = WarpWayMemory.Load();
-        int next = WarpWayMemory.NextCandidate(way, settings.AetherCarrierMode, stats, DateTimeOffset.Now);
+        int next = PlanNext(way, settings.AetherCarrierMode, stats, now);
         Warp.WriteWay(next);
-        Remember(way, success: false);
 
-        _lastSwitch = DateTimeOffset.Now;
+        _lastSwitch = now;
         Switches.Enqueue(_lastSwitch);
         _switched = true;
 
         // Оба UDP-транспорта падали при живых TCP — прямой UDP, похоже, режется; скажем это
         // прямо: на такой сети WireGuard и классический gool не поднимутся в принципе.
-        var udp = WarpWayMemory.LooksUdpBlocked(stats, DateTimeOffset.Now)
+        var udp = WarpWayMemory.LooksUdpBlocked(stats, now)
             ? " — похоже, прямой UDP режется: WireGuard и классический gool не поднимутся"
             : string.Empty;
 
@@ -158,14 +167,17 @@ internal static class WarpWatch
     /// на два часа), живой UDP при мёртвом TCP — наоборот, HTTP/2. Оба живы или
     /// оба мертвы — подсказки нет, перебор идёт как шёл.
     /// </summary>
-    private static async Task ProbeBeforeSwitchAsync()
+    private static async Task ProbeBeforeSwitchAsync(DateTimeOffset now)
     {
-        if (DateTimeOffset.Now - _probedAt < ProbeEvery)
-            return;
+        lock (RecordLock)
+        {
+            if (now - _probedAt < ProbeEvery)
+                return;
 
-        // Отмечаем до пробы: не смог спросить — следующая попытка не раньше чем
-        // через четверть часа, а не на каждой смене способа.
-        _probedAt = DateTimeOffset.Now;
+            // Отмечаем до пробы: не смог спросить — следующая попытка не раньше чем
+            // через четверть часа, а не на каждой смене способа.
+            _probedAt = now;
+        }
 
         AetherUdpProbeResult result;
 
@@ -184,9 +196,9 @@ internal static class WarpWatch
         if (delayed.Count == 0)
             return;
 
-        // Разом и с запоминанием в Recorded: следующий Remember текущего способа
-        // не запишет тот же провал второй раз.
-        RememberAll(delayed, success: false);
+        // Разом и с запоминанием в Recorded: провал текущего способа в этом же
+        // раунде (тот же момент) второй раз не запишется.
+        RememberAll(delayed, success: false, at: now);
 
         // Одной строкой в журнал — почему следующие кандидаты пойдут мимо живых
         // по вердикту способов: без неё порядок выглядел бы необъяснимым.
@@ -233,26 +245,53 @@ internal static class WarpWatch
     /// Записать исход способа в память транспортов: провал — сразу, успех — не чаще раза в
     /// <see cref="Refresh"/>, чтобы живой способ не протух в памяти, а файл не писался каждый круг.
     /// </summary>
-    private static void Remember(int way, bool success) => RememberAll([way], success);
+    /// <summary>Выбрать следующего способа по уже загруженной памяти (вынесено для проверки порядка).</summary>
+    internal static int PlanNext(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now) =>
+        WarpWayMemory.NextCandidate(way, mode, stats, now);
 
-    /// <summary>Записать исход нескольким способам разом, не повторяя уже записанное.</summary>
-    private static void RememberAll(IReadOnlyList<int> ways, bool success)
+    /// <summary>Сбросить кэш записанных исходов (кнопка «Стереть память транспортов»).</summary>
+    internal static void ResetRecorded()
     {
-        var now = DateTimeOffset.Now;
-        var changed = new List<int>();
-
-        foreach (int way in ways)
+        lock (RecordLock)
         {
-            if (Recorded.TryGetValue(way, out var known) && known.Outcome == success && (!success || now - known.At < Refresh))
-                continue;
-
-            Recorded[way] = (success, now);
-            changed.Add(way);
+            Recorded.Clear();
+            _probedAt = DateTimeOffset.MinValue;
         }
+    }
 
-        if (changed.Count == 0)
-            return;
+    private static void Remember(int way, bool success, DateTimeOffset? at = null) =>
+        RememberAll([way], success, at);
 
-        WarpWayMemory.RecordMany(changed, success, at: now);
+    /// <summary>
+    /// Записать исход нескольким способам разом, не повторяя уже записанное:
+    /// успех — не чаще раза в <see cref="Refresh"/>, провал — только один раз
+    /// на раунд (тот же момент времени; пробник и текущий способ делят его).
+    /// </summary>
+    internal static void RememberAll(IReadOnlyList<int> ways, bool success, DateTimeOffset? at = null, string? path = null)
+    {
+        var now = at ?? DateTimeOffset.Now;
+        var file = Path.GetFullPath(path ?? WarpWayMemory.DefaultPath);
+
+        lock (RecordLock)
+        {
+            var changed = new List<int>();
+
+            foreach (int way in ways)
+            {
+                var key = (file, way);
+
+                if (Recorded.TryGetValue(key, out var known) && known.Outcome == success
+                    && (success ? now - known.At < Refresh : known.At == now))
+                    continue;
+
+                Recorded[key] = (success, now);
+                changed.Add(way);
+            }
+
+            if (changed.Count == 0)
+                return;
+
+            WarpWayMemory.RecordMany(changed, success, path, now);
+        }
     }
 }

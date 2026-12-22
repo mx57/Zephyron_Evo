@@ -31,7 +31,13 @@ public partial class VpnView
     {
         try
         {
-            AetherDiagStatus.Text = WarpWayMemory.Forget()
+            var forgotten = WarpWayMemory.Forget();
+
+            // Кэш сторожа тоже забыт: иначе после стирания первые исходы не
+            // записались бы, а пробник полчаса не трогал бы сеть.
+            WarpWatch.ResetRecorded();
+
+            AetherDiagStatus.Text = forgotten
                 ? "Память транспортов стёрта: перебор способов пойдёт с чистого листа."
                 : "Памяти транспортов ещё нет — стирать нечего.";
         }

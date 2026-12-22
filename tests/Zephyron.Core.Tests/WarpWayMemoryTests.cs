@@ -385,4 +385,16 @@ public sealed class WarpWayMemoryTests
 
         Assert.False(File.Exists(file));
     }
+
+    [Fact]
+    public void Failed_current_way_jumps_to_the_recently_successful_one()
+    {
+        var failedCurrent = Stat(0, 0, 1, null, Now - TimeSpan.FromSeconds(1));
+        var liveOther = Stat(3, 1, 0, Now - TimeSpan.FromMinutes(5), null);
+
+        Assert.Equal(3, WarpWayMemory.NextCandidate(0, null, [failedCurrent, liveOther], Now));
+
+        // Без свежего провала текущего 0 нейтрален — выбор берёт соседа 1, а не живой 3.
+        Assert.Equal(1, WarpWayMemory.NextCandidate(0, null, [liveOther], Now));
+    }
 }
