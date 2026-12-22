@@ -860,6 +860,10 @@
                                     <Button x:Name="AetherResetButton" Style="{StaticResource SmallButton}" Content="Сбросить регистрацию"
                                             Click="OnAetherReset" Margin="0,0,10,8"
                                             ToolTip="Удалить файлы записей WARP в runtime\\aether — движок зарегистрируется заново" />
+                                    <Button x:Name="AetherUdpProbeButton" Style="{StaticResource SmallButton}" Content="Проба UDP до краёв"
+                                            Click="OnAetherUdpProbe" Margin="0,0,10,8"
+                                            AutomationProperties.Name="Проба прямого UDP до краёв Cloudflare"
+                                            ToolTip="Один QUIC-пакет каждому краю Cloudflare (RFC 8999): доходит ли прямой UDP. При молчании — TCP-контроль, чтобы отличить порезку UDP от недоступности Cloudflare. Сеть трогается только этим щелчком" />
                                     <Button x:Name="AetherUpdateCheckButton" Style="{StaticResource SmallButton}" Content="Проверить обновление ядра"
                                             Click="OnAetherUpdateCheck" Margin="0,0,10,8"
                                             ToolTip="Спросить GitHub CluvexStudio/Aether о последнем выпуске ядра (aether-windows-x86_64.zip)" />

@@ -2586,6 +2586,32 @@ public partial class VpnView : UserControl
         ShowWarp(AppSettings.Load(AppSettings.DefaultPath));
     }
 
+    /// <summary>
+    /// Проба прямого UDP до краёв Cloudflare — тот же пробник, что у сторожа и
+    /// <c>zy aether probe</c>: один QUIC-пакет каждому краю, при молчании —
+    /// TCP-контроль. Сеть трогается только этим щелчком.
+    /// </summary>
+    private async void OnAetherUdpProbe(object sender, RoutedEventArgs e)
+    {
+        AetherUdpProbeButton.IsEnabled = false;
+        AetherDiagStatus.Text = "Спрашиваю края Cloudflare пробником UDP…";
+
+        try
+        {
+            var result = await AetherUdpProbe.CheckAsync();
+
+            AetherDiagStatus.Text = string.Join(Environment.NewLine, AetherUdpProbe.Describe(result));
+        }
+        catch (Exception ex)
+        {
+            AetherDiagStatus.Text = "Проба UDP не вышла: " + ex.GetBaseException().Message;
+        }
+        finally
+        {
+            AetherUdpProbeButton.IsEnabled = true;
+        }
+    }
+
     private static string ActiveAetherEngine() => Engines.FindAether() ?? AetherDiagnostics.DefaultEnginePath();
 
     private async void OnAetherUpdateCheck(object sender, RoutedEventArgs e)
