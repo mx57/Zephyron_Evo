@@ -317,4 +317,26 @@ public sealed class WarpWayMemoryTests
 
         Assert.Contains("успех только что", WarpWayMemory.Describe(stats, Now));
     }
+
+    // ── Забыть память (кнопка карточки) ───────────────────────────────────
+
+    [Fact]
+    public void Forget_wipes_the_memory_clean()
+    {
+        var file = TempFile();
+        WarpWayMemory.Record(0, success: true, file, Now);
+        WarpWayMemory.Record(2, success: false, file, Now);
+
+        Assert.True(WarpWayMemory.Forget(file));
+        Assert.Empty(WarpWayMemory.Load(file));
+
+        // Повторно — стирать уже нечего.
+        Assert.False(WarpWayMemory.Forget(file));
+    }
+
+    [Fact]
+    public void Forget_without_a_file_is_false()
+    {
+        Assert.False(WarpWayMemory.Forget(TempFile()));
+    }
 }

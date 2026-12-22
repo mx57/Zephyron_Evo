@@ -864,6 +864,10 @@
                                             Click="OnAetherUdpProbe" Margin="0,0,10,8"
                                             AutomationProperties.Name="Проба прямого UDP до краёв Cloudflare"
                                             ToolTip="Один QUIC-пакет каждому краю Cloudflare (RFC 8999): доходит ли прямой UDP. При молчании — TCP-контроль, чтобы отличить порезку UDP от недоступности Cloudflare. Сеть трогается только этим щелчком" />
+                                    <Button x:Name="WarpWaysForgetButton" Style="{StaticResource SmallButton}" Content="Стереть память транспортов"
+                                            Click="OnWarpWaysForget" Margin="0,0,10,8"
+                                            AutomationProperties.Name="Стереть память транспортов WARP"
+                                            ToolTip="Удалить runtime\warp-ways.json — история успехов и провалов способов. Пригодилось при смене сети: старые вердикты два часа водят перебор стороной" />
                                     <Button x:Name="AetherUpdateCheckButton" Style="{StaticResource SmallButton}" Content="Проверить обновление ядра"
                                             Click="OnAetherUpdateCheck" Margin="0,0,10,8"
                                             ToolTip="Спросить GitHub CluvexStudio/Aether о последнем выпуске ядра (aether-windows-x86_64.zip)" />

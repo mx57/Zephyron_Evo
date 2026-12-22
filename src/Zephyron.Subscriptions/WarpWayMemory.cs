@@ -160,6 +160,24 @@ public static class WarpWayMemory
         AtomicFile.WriteAllText(file, JsonSerializer.Serialize(new FileShape(all), JsonOptions), new UTF8Encoding(false));
     }
 
+    /// <summary>
+    /// Забыть память исходов — кнопка «Стереть память транспортов» в карточке:
+    /// файл удаляется, и перебор снова идёт по кругу с чистого листа. Пригодится
+    /// при смене сети (дом → мобильная): старые вердикты двухчасового кулдауна
+    /// в новой сети врут. Ошибки удаления не глотаются — причина видна в карточке.
+    /// </summary>
+    /// <returns>Была ли память: файла не было — стирать нечего.</returns>
+    public static bool Forget(string? path = null)
+    {
+        var file = Path.GetFullPath(path ?? DefaultPath);
+
+        if (!File.Exists(file))
+            return false;
+
+        File.Delete(file);
+        return true;
+    }
+
     /// <summary>Способ недавно отвечал: успех свежее провала и моложе <see cref="Cooldown"/>.</summary>
     public static bool IsGood(WarpWayStat? stat, DateTimeOffset now) =>
         stat is { LastSuccessAt: { } success } && now - success <= Cooldown
