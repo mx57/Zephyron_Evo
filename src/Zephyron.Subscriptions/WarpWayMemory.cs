@@ -137,24 +137,39 @@ public static class WarpWayMemory
     }
 
     /// <summary>Записать исход способа (успех — выход ответил, провал — сторож сменил способ); файл атомарный.</summary>
-    public static void Record(int way, bool success, string? path = null, DateTimeOffset? at = null)
+    public static void Record(int way, bool success, string? path = null, DateTimeOffset? at = null) =>
+        RecordMany([way], success, path, at);
+
+    /// <summary>
+    /// Записать один исход сразу нескольким способам (например, вердикт пробника
+    /// UDP: все QUIC-/WireGuard-способы разом) — один пересчёт и одна запись
+    /// файла вместо пачки. Повторы и недопустимые номера пропускаются.
+    /// </summary>
+    public static void RecordMany(IEnumerable<int> ways, bool success, string? path = null, DateTimeOffset? at = null)
     {
-        if (way < 0 || way >= Warp.Ways.Count)
+        var changed = ways.Where(way => way >= 0 && way < Warp.Ways.Count).Distinct().ToList();
+
+        if (changed.Count == 0)
             return;
 
         var file = Path.GetFullPath(path ?? DefaultPath);
         var current = Load(path);
-        var mine = current.FirstOrDefault(stat => stat.Way == way);
+        var byWay = current.GroupBy(stat => stat.Way).ToDictionary(group => group.Key, group => group.First());
         var when = at ?? DateTimeOffset.Now;
 
-        var updated = new WarpWayStat(
-            way,
-            (mine?.Successes ?? 0) + (success ? 1 : 0),
-            (mine?.Failures ?? 0) + (success ? 0 : 1),
-            success ? when : mine?.LastSuccessAt,
-            success ? mine?.LastFailAt : when);
+        foreach (int way in changed)
+        {
+            byWay.TryGetValue(way, out var mine);
 
-        var all = current.Where(stat => stat.Way != way).Append(updated).OrderBy(stat => stat.Way).ToList();
+            byWay[way] = new WarpWayStat(
+                way,
+                (mine?.Successes ?? 0) + (success ? 1 : 0),
+                (mine?.Failures ?? 0) + (success ? 0 : 1),
+                success ? when : mine?.LastSuccessAt,
+                success ? mine?.LastFailAt : when);
+        }
+
+        var all = byWay.Values.OrderBy(stat => stat.Way).ToList();
 
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         AtomicFile.WriteAllText(file, JsonSerializer.Serialize(new FileShape(all), JsonOptions), new UTF8Encoding(false));

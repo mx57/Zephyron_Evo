@@ -339,4 +339,50 @@ public sealed class WarpWayMemoryTests
     {
         Assert.False(WarpWayMemory.Forget(TempFile()));
     }
+
+    // ── Исход разом нескольким способам (вердикт пробника) ───────────────
+
+    [Fact]
+    public void RecordMany_writes_all_ways_at_once_and_keeps_their_stats()
+    {
+        var file = TempFile();
+        WarpWayMemory.Record(3, success: true, file, Now - TimeSpan.FromHours(1));
+
+        WarpWayMemory.RecordMany(WarpWayMemory.UdpWays, success: false, file, Now);
+
+        var stats = WarpWayMemory.Load(file);
+
+        Assert.Contains(stats, stat => stat.Way == 3 && stat.Successes == 1 && stat.LastSuccessAt == Now - TimeSpan.FromHours(1));
+
+        foreach (int way in WarpWayMemory.UdpWays)
+        {
+            var stat = Assert.Single(stats, item => item.Way == way);
+            Assert.Equal(1, stat.Failures);
+            Assert.Equal(Now, stat.LastFailAt);
+        }
+    }
+
+    [Fact]
+    public void RecordMany_skips_duplicates_and_out_of_range_ways()
+    {
+        var file = TempFile();
+
+        WarpWayMemory.RecordMany([0, 0, -1, Warp.Ways.Count, 1], success: false, file, Now);
+
+        var stats = WarpWayMemory.Load(file);
+
+        Assert.Equal(2, stats.Count);
+        Assert.Equal(1, Assert.Single(stats, stat => stat.Way == 0).Failures);
+        Assert.Equal(1, Assert.Single(stats, stat => stat.Way == 1).Failures);
+    }
+
+    [Fact]
+    public void RecordMany_with_no_valid_ways_leaves_memory_alone()
+    {
+        var file = TempFile();
+
+        WarpWayMemory.RecordMany([-1, Warp.Ways.Count], success: false, file, Now);
+
+        Assert.False(File.Exists(file));
+    }
 }

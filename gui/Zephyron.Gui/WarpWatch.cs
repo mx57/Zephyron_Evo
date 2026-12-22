@@ -184,8 +184,9 @@ internal static class WarpWatch
         if (delayed.Count == 0)
             return;
 
-        foreach (int way in delayed)
-            WarpWayMemory.Record(way, success: false);
+        // Разом и с запоминанием в Recorded: следующий Remember текущего способа
+        // не запишет тот же провал второй раз.
+        RememberAll(delayed, success: false);
 
         // Одной строкой в журнал — почему следующие кандидаты пойдут мимо живых
         // по вердикту способов: без неё порядок выглядел бы необъяснимым.
@@ -232,14 +233,26 @@ internal static class WarpWatch
     /// Записать исход способа в память транспортов: провал — сразу, успех — не чаще раза в
     /// <see cref="Refresh"/>, чтобы живой способ не протух в памяти, а файл не писался каждый круг.
     /// </summary>
-    private static void Remember(int way, bool success)
+    private static void Remember(int way, bool success) => RememberAll([way], success);
+
+    /// <summary>Записать исход нескольким способам разом, не повторяя уже записанное.</summary>
+    private static void RememberAll(IReadOnlyList<int> ways, bool success)
     {
         var now = DateTimeOffset.Now;
+        var changed = new List<int>();
 
-        if (Recorded.TryGetValue(way, out var known) && known.Outcome == success && (!success || now - known.At < Refresh))
+        foreach (int way in ways)
+        {
+            if (Recorded.TryGetValue(way, out var known) && known.Outcome == success && (!success || now - known.At < Refresh))
+                continue;
+
+            Recorded[way] = (success, now);
+            changed.Add(way);
+        }
+
+        if (changed.Count == 0)
             return;
 
-        Recorded[way] = (success, now);
-        WarpWayMemory.Record(way, success);
+        WarpWayMemory.RecordMany(changed, success, at: now);
     }
 }
