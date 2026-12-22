@@ -493,8 +493,9 @@ public sealed class AetherService : SupervisedService
         // При --handshake-via движок сам требует IPv4: -6 с ним несовместим.
         args.Add(handshakeVia is null ? IpChoice(settings.AetherIpVersion, ipv6) : "-4");
 
-        // Разрез приветствия: у HTTP/2 (и на вызовах WARP API) — замена десинку
-        // по секции «Cloudflare WARP API»; QUIC приветствия не видит.
+        // Разрез приветствия: у HTTP/2 — TLS ClientHello, а на H3/WireGuard —
+        // вызовы WARP API по HTTPS (справка --fragment: «on the calls to the
+        // WARP API, whatever the transport»); QUIC-приветствия разрез не видит.
         if (OK("--fragment") && ShouldFragment(profile, settings))
         {
             args.Add("--fragment");
@@ -1296,7 +1297,8 @@ public sealed class AetherService : SupervisedService
     private static bool ShouldFragment(Warp.AetherProfile profile, AppSettings settings) => profile switch
     {
         Warp.AetherProfile.MasqueH2 or Warp.AetherProfile.MimH2 => settings.AetherFragment,
-        Warp.AetherProfile.GoolH2 => settings.AetherFragment || settings.AetherFragmentWireguard,
+        Warp.AetherProfile.MasqueH3 or Warp.AetherProfile.MimH3 => settings.AetherFragment,
+        Warp.AetherProfile.GoolH2 or Warp.AetherProfile.GoolH3 => settings.AetherFragment || settings.AetherFragmentWireguard,
         Warp.AetherProfile.WireGuard or Warp.AetherProfile.GoolClassic => settings.AetherFragmentWireguard,
         _ => false,
     };

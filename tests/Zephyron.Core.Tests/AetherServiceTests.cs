@@ -56,15 +56,52 @@ public sealed class AetherServiceTests : IDisposable
         Assert.DoesNotContain("--warp", args);
     }
 
-    /// <summary>QUIC — второй: разреза нет, приветствия там не видно.</summary>
+    /// <summary>
+    /// QUIC — второй: QUIC-приветствие не режется, но вызовы WARP API по HTTPS
+    /// движок режет на любом транспорте (справка --fragment).
+    /// </summary>
     [Fact]
-    public void MasqueH3SkipsFragmentation()
+    public void MasqueH3FragmentsWarpApiCalls()
     {
         var args = AetherService.Arguments(Warp.AetherProfile.MasqueH3, new AppSettings(), Wiring(), ipv6: true);
 
         Assert.Contains("--h3", args);
         Assert.DoesNotContain("--h2", args);
-        Assert.DoesNotContain("--fragment", args);
+        Assert.Contains("--fragment", args);
+        Assert.Equal(new[] { "--fragment-size", "16-32" }, Pair(args, "--fragment-size"));
+        Assert.Equal(new[] { "--fragment-delay", "2-10" }, Pair(args, "--fragment-delay"));
+
+        var off = AetherService.Arguments(Warp.AetherProfile.MasqueH3,
+            new AppSettings { AetherFragment = false }, Wiring(), ipv6: true);
+
+        Assert.DoesNotContain("--fragment", off);
+    }
+
+    [Theory]
+    [InlineData(Warp.AetherProfile.GoolH3)]
+    [InlineData(Warp.AetherProfile.MimH3)]
+    public void H3ProfilesFragmentWarpApiCalls(Warp.AetherProfile profile)
+    {
+        var on = AetherService.Arguments(profile, new AppSettings { AetherFragment = true }, Wiring(), ipv6: true);
+        Assert.Contains("--fragment", on);
+
+        var off = AetherService.Arguments(profile,
+            new AppSettings { AetherFragment = false, AetherFragmentWireguard = false }, Wiring(), ipv6: true);
+        Assert.DoesNotContain("--fragment", off);
+    }
+
+    [Theory]
+    [InlineData(Warp.AetherProfile.WireGuard)]
+    [InlineData(Warp.AetherProfile.GoolClassic)]
+    public void UdpProfilesFragmentOnlyByWireguardSwitch(Warp.AetherProfile profile)
+    {
+        var on = AetherService.Arguments(profile,
+            new AppSettings { AetherFragment = true, AetherFragmentWireguard = true }, Wiring(), ipv6: false);
+        Assert.Contains("--fragment", on);
+
+        var off = AetherService.Arguments(profile,
+            new AppSettings { AetherFragment = true, AetherFragmentWireguard = false }, Wiring(), ipv6: false);
+        Assert.DoesNotContain("--fragment", off);
     }
 
     /// <summary>WireGuard — третий: свой скан по режиму из настроек, с keepalive.</summary>
@@ -709,11 +746,14 @@ public sealed class AetherServiceTests : IDisposable
         Assert.Contains("--no-quick-reconnect", off);
         Assert.DoesNotContain("--quick-reconnect", off);
 
-        // QUIC-профилю разрез не нужен, даже включённый: приветствия там не видно.
+        // H3: QUIC-приветствие не режется, но вызовы WARP API по HTTPS — да.
         var quic = AetherService.Arguments(Warp.AetherProfile.MasqueH3,
             new AppSettings { AetherFragment = true }, Wiring(), ipv6: true);
+        Assert.Contains("--fragment", quic);
 
-        Assert.DoesNotContain("--fragment", quic);
+        var quicOff = AetherService.Arguments(Warp.AetherProfile.MasqueH3,
+            new AppSettings { AetherFragment = false }, Wiring(), ipv6: true);
+        Assert.DoesNotContain("--fragment", quicOff);
     }
 
     /// <summary>Край в стране — кодом из настроек; мусор — «ближайший».</summary>

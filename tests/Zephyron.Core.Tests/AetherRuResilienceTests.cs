@@ -108,6 +108,7 @@ public sealed class AetherRuResilienceTests
         var after = AetherRuPreset.Apply(before);
 
         Assert.True(after.AetherFragment);
+        Assert.True(after.AetherFragmentWireguard);
         Assert.Equal("firewall", after.AetherNoize);
         Assert.Equal("!RU", after.AetherExitLoc);
     }
@@ -115,13 +116,20 @@ public sealed class AetherRuResilienceTests
     [Fact]
     public void Ru_preset_touches_nothing_else()
     {
-        // Скан, кэш краёв, разрез WireGuard и фрагменты остаются как были:
-        // пресет прикрывает подпись TLS и страну края, а не переворачивает настройки.
-        var before = new AppSettings { AetherScanMode = "verified", AetherCacheEdges = false, AetherFragmentWireguard = true };
+        // Скан, кэш краёв, MTU и фрагменты остаются как были: пресет прикрывает
+        // подпись TLS (включая WireGuard) и страну края, а не переворачивает настройки.
+        var before = new AppSettings
+        {
+            AetherScanMode = "verified",
+            AetherCacheEdges = false,
+            AetherMtu = 1320,
+            AetherFragmentWireguard = false,
+        };
         var after = AetherRuPreset.Apply(before);
 
         Assert.Equal("verified", after.AetherScanMode);
         Assert.False(after.AetherCacheEdges);
+        Assert.Equal(1320, after.AetherMtu);
         Assert.True(after.AetherFragmentWireguard);
     }
 
@@ -138,6 +146,13 @@ public sealed class AetherRuResilienceTests
         Assert.Contains("--fragment", args);
         Assert.Equal("firewall", Pair(args, "--noize"));
         Assert.Equal("!RU", Pair(args, "--exit-loc"));
+
+        // Резервные UDP-профили тоже режут TLS-приветствие по пресету.
+        var wg = AetherService.Arguments(Warp.AetherProfile.WireGuard, settings, Wiring(), ipv6: false);
+        Assert.Contains("--fragment", wg);
+
+        var h3 = AetherService.Arguments(Warp.AetherProfile.MasqueH3, settings, Wiring(), ipv6: false);
+        Assert.Contains("--fragment", h3);
     }
 
     private static string Pair(IReadOnlyList<string> args, string flag)

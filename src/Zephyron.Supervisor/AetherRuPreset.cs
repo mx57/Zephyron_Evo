@@ -29,16 +29,20 @@ public static class AetherRuPreset
     /// <summary>Политика стран выхода: все страны, кроме РФ (в РФ-краю WARP теряет смысл зарубежного выхода).</summary>
     public const string ExitLoc = "!RU";
 
-    /// <summary>Применить пресет к настройкам: разрез приветствия включён, шум firewall, страны выхода без РФ.</summary>
+    /// <summary>
+    /// Применить пресет к настройкам: разрез приветствия включён (включая
+    /// резервные WireGuard/gool-classic), шум firewall, страны выхода без РФ.
+    /// </summary>
     public static AppSettings Apply(AppSettings settings) =>
         settings with
         {
             AetherFragment = true,
+            AetherFragmentWireguard = true,
             AetherNoize = Noize,
             AetherExitLoc = ExitLoc,
         };
 
     /// <summary>Строка для статуса карточки после применения.</summary>
     public static string Summary =>
-        "Пресет «Сети РФ»: разрез TLS-приветствия, шум firewall, страны выхода без RU (!RU).";
+        "Пресет «Сети РФ»: разрез TLS-приветствия (включая WireGuard), шум firewall, страны выхода без RU (!RU).";
 }
