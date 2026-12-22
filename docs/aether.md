@@ -392,7 +392,8 @@ public string? AetherExitLoc { get; init; }              // край Cloudflare 
 
    `AetherScanMode` и `AetherFragment` подхватывает `AetherService.BuildStartInfo`
    (скан подставляется вместо жёсткого `turbo`; фрагмент — `--fragment
-   --fragment-size 16-32 --fragment-delay 2-10` для H2-профиля).
+   --fragment-size 16-32 --fragment-delay 2-10` для H2-профиля и вызовов
+   WARP API по HTTPS у H3/gool; WireGuard/gool-classic — по `AetherFragmentWireguard`).
 
 2. Карточка WARP (`gui/Zephyron.Gui/Views/VpnView.xaml`, блок `ShowWarp` ~1801):
    подпись движка у источника («встроенный (aether)») и живой способ на плашке
@@ -458,7 +459,7 @@ zip-ассет `aether-windows-x86_64.zip`, сверка SHA-256, стейджи
 | `--scan turbo\|balanced\|thorough\|verified\|ironclad` | автопоиск края Cloudflare |
 | `--peer <ip:port>` / `--wg-peer <ip:port>` | свой узел вместо скана (MASQUE / WG) |
 | `--upstream socks5://127.0.0.1:<port>` | все соединения через чужой прокси |
-| `--fragment --fragment-size 16-32 --fragment-delay 2-10` | разрез TLS-приветствия (H2) |
+| `--fragment --fragment-size 16-32 --fragment-delay 2-10` | разрез TLS-приветствия (H2) и вызовов WARP API по HTTPS (любой транспорт) |
 | `--quick-reconnect` / `--no-quick-reconnect` | кэш последних рабочих краёв |
 | `--validate-secs 12` | проверка дата-плоскости края |
 | `--dns <список через запятую>` | резолверы движка |
@@ -478,7 +479,7 @@ zip-ассет `aether-windows-x86_64.zip`, сверка SHA-256, стейджи
 | `--gool-peer`, `--nat64 auto\|off\|CC[,CC]\|/96` | внутренний узел gool и способ выхода через NAT64 |
 | `--wiw-outer`, `--wiw-inner` | хопы классического WARP-in-WARP (отменяют скан) |
 | `--mim-outer`, `--mim-inner` | хопы MASQUE-in-MASQUE (отменяют скан) |
-| `--fragment-size <a-b>`, `--fragment-delay <a-b>` | размер и задержка фрагментов TLS-приветствия (H2 и WireGuard) |
+| `--fragment-size <a-b>`, `--fragment-delay <a-b>` | размер и задержка фрагментов TLS-приветствия (H2 и вызовы WARP API на любом транспорте; WireGuard — по `AetherFragmentWireguard`) |
 | `--startup-secs`, `--reconnect-secs`, `--exit-loc-secs` | дедлайн запуска, пауза переподключения, перепроверка края |
 | `--ech auto`, `--ech-dns`, `--ech-domain` | ECH (только TLS-профили; `--disable-grease`, `--disable-ocsp-stapling`, `--disable-sct`, `--disable-session-ticket`, `--disable-extension-permutation`, `--enable-ech-grease`) |
 | `--tls-verify`, `--tls-ciphers`, `--tls13-ciphers`, `--tls-groups`, `--tls-key-shares`, `--tls-sigalgs`, `--tls-server-padding <n>`, `--tls-alps new\|old` | проверка сертификатов и порядок TLS (TLS 1.2-списки — только H2); паддинг 0–65535, 0 — не передавать (Chrome просит 6000) |

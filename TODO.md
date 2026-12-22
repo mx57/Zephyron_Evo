@@ -130,6 +130,14 @@ Actions репозитория.
       носителя, `zy aether check` возвращает 1 при нарушении `--exit-loc`
       или `warp=off` у WARP; носитель с `warp=off` и разрешённой страной
       проходит. Тесты: `AetherRuResilienceTests` +2. `a44c82e`
+- [x] **`--fragment` для H3-профилей и пресет РФ для WireGuard** —
+      `ShouldFragment` передаёт `--fragment` для MasqueH3/MimH3 (по
+      `AetherFragment`) и GoolH3 (по `AetherFragment` или
+      `AetherFragmentWireguard`): справка движка режет TLS ClientHello на
+      вызовах WARP API по HTTPS на любом транспорте; QUIC-приветствия
+      по-прежнему не режутся. Пресет «Сети РФ» включает и
+      `AetherFragmentWireguard`. Тесты: `AetherServiceTests` +3,
+      `AetherRuResilienceTests` уточнены. `17799f6`
 
 ## Почему именно это
 
