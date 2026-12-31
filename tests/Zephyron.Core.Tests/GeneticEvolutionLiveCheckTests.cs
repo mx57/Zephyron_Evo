@@ -19,13 +19,35 @@ public sealed class GeneticEvolutionLiveCheckTests
     [Fact]
     public void FitnessProbe_ResolvesRealWinwsPathCorrectly()
     {
-        var probe = new FitnessProbe("engines/zapret");
-        var field = typeof(FitnessProbe).GetField("_winwsPath", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        var resolvedPath = field?.GetValue(probe) as string;
+        // В чистой сборке (CI) движка рядом с тестами нет: его кладёт build.cmd
+        // на машине владельца или скачивает выпуск. Корень движка создаём сами,
+        // чтобы проверка не зависела от того, где запущена.
+        var root = Path.Combine(Path.GetTempPath(), "fitness-probe-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "exe"));
+        var expected = Path.Combine(root, "exe", "winws2.exe");
+        File.WriteAllBytes(expected, []);
 
-        _output.WriteLine($"Resolved winws path: {resolvedPath}");
-        Assert.NotNull(resolvedPath);
-        Assert.True(File.Exists(resolvedPath), $"winws2 binary should exist at {resolvedPath}");
+        try
+        {
+            var probe = new FitnessProbe(root);
+
+            _output.WriteLine($"Resolved winws path: {probe.WinwsPath}");
+            Assert.Equal(Path.GetFullPath(expected), probe.WinwsPath);
+            Assert.True(File.Exists(probe.WinwsPath), $"winws2 binary should exist at {probe.WinwsPath}");
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FitnessProbe_WithoutEngineStillPointsAtWinws2()
+    {
+        // Движка нет нигде по пути — проба обязана назвать ожидаемое место, а не null.
+        var probe = new FitnessProbe(Path.Combine(Path.GetTempPath(), "no-zapret-" + Guid.NewGuid().ToString("N")));
+
+        Assert.Equal("winws2.exe", Path.GetFileName(probe.WinwsPath));
     }
 
     [Fact]
