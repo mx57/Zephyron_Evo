@@ -50,6 +50,7 @@
     <sys:Double x:Key="WNavItem">310</sys:Double>
 
     <!-- Поля страницы раздела. Плотнее прежних: окно рассчитано на 880 точек. -->
+    <Thickness x:Key="PagePad">24,20,24,24</Thickness>
     <Thickness x:Key="CardPad">20,16,20,18</Thickness>
 
     <!-- Поля командной полосы по краям окна. -->

@@ -314,6 +314,8 @@
 
                             <RadioButton Style="{StaticResource NavItem}" Content="Проверка блокировок" Tag="check"
                                          local:Slots.Icon="{StaticResource IcoSearchLine}" Checked="OnSection" />
+                            <RadioButton Style="{StaticResource NavItem}" Content="Эволюция" Tag="evolution"
+                                         local:Slots.Icon="{StaticResource IcoAutoGraph}" Checked="OnSection" />
                             <RadioButton Style="{StaticResource NavItem}" Content="Файл hosts" Tag="hosts"
                                          local:Slots.Icon="{StaticResource IcoFile3Line}" Visibility="{DynamicResource AdvVisible}" Checked="OnSection" />
                             <RadioButton Style="{StaticResource NavItem}" Content="Наблюдение" Tag="watch"

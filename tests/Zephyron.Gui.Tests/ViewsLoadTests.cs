@@ -28,6 +28,7 @@ public sealed class ViewsLoadTests
         { "Маршруты", () => new RoutesView() },
         { "TG Proxy", () => new TgProxyView() },
         { "Проверка", () => new CheckView() },
+        { "Эволюция", () => new EvolutionView() },
         { "Десинк", () => new DesyncView() },
         { "Файл hosts", () => new HostsView() },
         { "VPN", () => new VpnView() },

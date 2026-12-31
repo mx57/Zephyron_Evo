@@ -749,6 +749,7 @@ public partial class MainWindow : Window
             "desync" => new DesyncView(),
             "tgproxy" => new TgProxyView(),
             "check" => new CheckView(),
+            "evolution" => new EvolutionView(),
             "dns" => new DnsView(),
             "hosts" => new HostsView(),
             "watch" => new WatchView(),
