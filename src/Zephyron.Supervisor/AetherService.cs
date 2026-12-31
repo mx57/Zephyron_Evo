@@ -52,6 +52,9 @@ public sealed class AetherService : SupervisedService
     /// <summary>Скан не нашёл узел и об этом уже сказано: одна строка на попытку, не на строку вывода.</summary>
     private bool _scanFailedNoted;
 
+    /// <summary>Политика стран выхода не соблюдена и об этом уже сказано: одна строка на запуск.</summary>
+    private bool _exitLocNoted;
+
     public AetherService(string executablePath, string workDir)
     {
         _executablePath = Path.GetFullPath(executablePath);
@@ -1359,6 +1362,16 @@ public sealed class AetherService : SupervisedService
             Note("скан не нашёл узел для этого транспорта — похоже, сеть его не пропускает (у WireGuard это обычно порезка UDP)");
         }
 
+        // Политика стран выхода (--exit-loc): движок сверяет страну через готовый
+        // туннель и не открывает SOCKS, пока она не подойдёт. Строка о туннеле
+        // приходит раньше сверки, и без этой заметки журнал говорил бы «туннель
+        // поднят» о выходе, который не служит. Одна строка на запуск.
+        if (!_exitLocNoted && ExitLocFailed(line) is { } why)
+        {
+            _exitLocNoted = true;
+            Note(why);
+        }
+
         // Поднятие туннеля занимает десятки секунд (скан края), и одна строка
         // журнала, что данные подтверждены, экономит разбор «почему выход молчит».
         if (_tunnelUp || !TunnelConfirmed(line))
@@ -1373,6 +1386,42 @@ public sealed class AetherService : SupervisedService
         line.Contains("tunnel established", StringComparison.OrdinalIgnoreCase)
         || line.Contains("handshake_confirmed", StringComparison.OrdinalIgnoreCase)
         || line.Contains("tunnel validated", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Политика стран выхода не соблюдена, и движок не открывает SOCKS, а перебирает
+    /// края: страна не прочиталась через туннель или не входит в <c>--exit-loc</c>.
+    /// Возвращает строку для журнала; <c>null</c> — строка не об этом.
+    /// </summary>
+    /// <remarks>
+    /// Живая проверка 31.12 (движок v2.5.0): прямой WireGuard (<c>--warp</c>) с любой
+    /// политикой <c>--exit-loc</c> validating-туннель поднимает, страну выхода прочитать
+    /// не может («the exit location could not be read») и меняет края бесконечно;
+    /// MASQUE/gool/mim страну читают и отвергают неподходящую («exit location HK
+    /// rejected (exit must be in DE)»).
+    /// </remarks>
+    public static string? ExitLocFailed(string line)
+    {
+        if (line.Contains("exit location could not be read", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("could not read the exit", StringComparison.OrdinalIgnoreCase))
+        {
+            return "политика --exit-loc задана, а движок не смог прочитать страну выхода — SOCKS не открывается, края перебираются; "
+                + "у прямого WireGuard (aether v2.5.0) так бывает с любой политикой: этот транспорт поднимется только без --exit-loc";
+        }
+
+        bool rejected = line.Contains("does not satisfy the requested policy", StringComparison.OrdinalIgnoreCase)
+            || (line.Contains("exit location", StringComparison.OrdinalIgnoreCase)
+                && line.Contains("rejected", StringComparison.OrdinalIgnoreCase));
+
+        if (!rejected)
+            return null;
+
+        var country = Regex.Match(line, @"exit location ([A-Za-z]{2}) rejected", RegexOptions.IgnoreCase)
+            .Groups[1].Value.ToUpperInvariant();
+
+        return country.Length == 2
+            ? $"страна выхода {country} не входит в политику --exit-loc — движок отказался от туннеля и перебирает края (бесплатный WARP выдаёт страну, ближайшую к краю; нужной может не оказаться)"
+            : "страна выхода не входит в политику --exit-loc — движок отказался от туннеля и перебирает края (бесплатный WARP выдаёт страну, ближайшую к краю; нужной может не оказаться)";
+    }
 
     /// <summary>
     /// Скан не смог найти узел: ни одного края или проверка принудительного узла не дождалась
@@ -1398,6 +1447,7 @@ public sealed class AetherService : SupervisedService
     {
         _tunnelUp = false;
         _scanFailedNoted = false;
+        _exitLocNoted = false;
     }
 
     /// <summary>Разовая команда движка с выводом в общий журнал; код выхода или null — не дождались.</summary>

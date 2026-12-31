@@ -27,9 +27,62 @@ public sealed class AetherRuResilienceTests
     [InlineData("using cloudflare edge 162.159.192.1")]
     [InlineData("candidate ok 162.159.198.2:8443")]
     [InlineData("cached edge no longer answers, rescanning")]
+    [InlineData("exit location HK rejected (exit must be in DE)")]
+    [InlineData("the exit location could not be read")]
     [InlineData("")]
     public void Ordinary_lines_are_not_scan_failures(string line) =>
         Assert.False(AetherService.ScanFailed(line));
+
+    // ── Политика стран выхода: движок не открывает SOCKS, а журнал объясняет почему ──
+
+    [Theory]
+    // Живой вывод aether v2.5.0, прямой WireGuard с --exit-loc (31.12): страна не читается.
+    [InlineData("[-] WireGuard tunnel ended: the exit location could not be read, so the policy cannot be honoured; reconnecting")]
+    [InlineData("could not read the exit of wireguard: looking up the exit location timed out")]
+    // MASQUE с --exit-loc DE из HK-выхода: страна прочитана и отвергнута.
+    [InlineData("[-] exit location HK rejected (exit must be in DE)")]
+    [InlineData("[-] MASQUE tunnel ended: exit location HK does not satisfy the requested policy; reconnecting")]
+    public void Exit_loc_failures_are_recognized(string line) =>
+        Assert.NotNull(AetherService.ExitLocFailed(line));
+
+    [Fact]
+    public void Unreadable_exit_location_explains_the_wireguard_case()
+    {
+        var note = AetherService.ExitLocFailed("[-] WireGuard tunnel ended: the exit location could not be read, so the policy cannot be honored; reconnecting");
+
+        Assert.NotNull(note);
+        Assert.Contains("не смог прочитать страну выхода", note);
+        Assert.Contains("SOCKS не открывается", note);
+        Assert.Contains("WireGuard", note);
+    }
+
+    [Fact]
+    public void Rejected_exit_location_names_the_country()
+    {
+        var note = AetherService.ExitLocFailed("[-] exit location HK rejected (exit must be in DE)");
+
+        Assert.NotNull(note);
+        Assert.Contains("страна выхода HK не входит в политику --exit-loc", note);
+    }
+
+    [Fact]
+    public void Rejected_exit_location_without_a_country_is_still_explained()
+    {
+        var note = AetherService.ExitLocFailed("[-] MASQUE tunnel ended: exit location does not satisfy the requested policy; reconnecting");
+
+        Assert.NotNull(note);
+        Assert.Contains("страна выхода не входит в политику --exit-loc", note);
+        Assert.DoesNotContain("  ", note);
+    }
+
+    [Theory]
+    [InlineData("INFO  aether::exitloc] [+] masque exit: 104.28.215.69, HK via HKG, 24ms to cloudflare, warp on")]
+    [InlineData("[+] exit location HK accepted")]
+    [InlineData("tunnel validated")]
+    [InlineData("scan deadline reached with no endpoint")]
+    [InlineData("")]
+    public void Ordinary_lines_are_not_exit_loc_failures(string line) =>
+        Assert.Null(AetherService.ExitLocFailed(line));
 
     // ── Вердикт «warp=off»: выход есть, но мимо WARP ──────────────────────
 
