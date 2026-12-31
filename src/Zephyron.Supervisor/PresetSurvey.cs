@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
 using Zephyron.Core;
+using Zephyron.Core.Diagnostics;
 using Zephyron.Zapret;
 
 namespace Zephyron.Supervisor;
@@ -84,6 +85,14 @@ public sealed record PickResult(string Preset, IReadOnlyList<PickRow> Rows, stri
     /// <summary>Сколько проверок шло в счёт.</summary>
     public int Counted => Rows.SelectMany(r => r.Checks).Count(c => c.Mark != PickMark.Skip);
 
+    /// <summary>Было ли что измерять: хоть одна проверка пошла в счёт.</summary>
+    /// <remarks>
+    /// Адресов нет вовсе (DNS промолчал) — проверок не было ни одной, и <see cref="Share"/>
+    /// честно равен нулю. Показывать этот ноль как «0 %» и «всё открылось» нельзя:
+    /// отчёт 30.12 — 81 пресет «0 %» за 38 с при мёртвом DNS.
+    /// </remarks>
+    public bool Measured => Counted > 0;
+
     /// <summary>Сколько из них открылось (медленно — тоже).</summary>
     public int Passed => Rows.SelectMany(r => r.Checks).Count(c => c.Mark is PickMark.Ok or PickMark.Slow);
 
@@ -151,10 +160,13 @@ public static class PresetSurvey
         new("Discord", "discord.com"),
         new("Discord", "gateway.discord.gg"),
         new("Discord", "cdn.discordapp.com"),
+        new("Discord", "media.discordapp.net"),
+        new("Discord", "voice.discord.gg"),
         new("Discord", "updates.discord.com"),
         new("YouTube", "www.youtube.com"),
         new("YouTube", "i.ytimg.com", Big: "/vi/dQw4w9WgXcQ/maxresdefault.jpg"),
         new("YouTube", "redirector.googlevideo.com", "видео-сервер (googlevideo)"),
+        new("YouTube", "manifest.googlevideo.com", "манифест видео"),
         new("Google · Cloudflare", "www.google.com"),
         new("Google · Cloudflare", "www.gstatic.com", Big: "/firebasejs/10.12.0/firebase-app-compat.js"),
         new("Google · Cloudflare", "www.cloudflare.com"),
@@ -198,6 +210,44 @@ public static class PresetSurvey
             .Select(h => new PickTarget(MineGroup, h));
 
         return [.. Builtin.Where(t => desync is null || desync(t.Host)), .. extra];
+    }
+
+    /// <summary>
+    /// Подменяет служебные адреса YouTube настоящими узлами видеопотока,
+    /// если они недавно были видны в кэше DNS Windows.
+    /// </summary>
+    /// <remarks>
+    /// <c>redirector.googlevideo.com</c> и <c>manifest.googlevideo.com</c>
+    /// отвечают как фронтенды и не доказывают, что браузер получит сегменты.
+    /// При пустом кэше сохраняем прежний запасной адрес, чтобы подбор не стал
+    /// зависеть от того, открывал ли человек ролик до первого запуска.
+    /// </remarks>
+    public static IReadOnlyList<PickTarget> WithVideoNodes(
+        IEnumerable<PickTarget> targets,
+        IEnumerable<string> recentNames,
+        Func<string, bool>? include = null)
+    {
+        var result = targets.ToList();
+        var nodes = RecentNodes.VideoNodes(recentNames, count: 3)
+            .Where(n => include is null || include(n))
+            .ToList();
+
+        if (nodes.Count == 0)
+            return result;
+
+        int at = result.FindIndex(t => t.Group == "YouTube"
+            && (t.Host.Equals("redirector.googlevideo.com", StringComparison.OrdinalIgnoreCase)
+                || t.Host.Equals("manifest.googlevideo.com", StringComparison.OrdinalIgnoreCase)));
+
+        result.RemoveAll(t => t.Group == "YouTube"
+            && (t.Host.Equals("redirector.googlevideo.com", StringComparison.OrdinalIgnoreCase)
+                || t.Host.Equals("manifest.googlevideo.com", StringComparison.OrdinalIgnoreCase)));
+
+        if (at < 0)
+            at = result.Count;
+
+        result.InsertRange(at, nodes.Select(n => new PickTarget("YouTube", n, "видеопоток YouTube")));
+        return result;
     }
 
     /// <summary>Зона второго уровня: «cdn.discordapp.com» → «discordapp.com».</summary>
@@ -604,6 +654,11 @@ public static class PresetSurvey
     {
         if (result.Error is { } error)
             return error;
+
+        // Ни одного адреса не нашлось — измерять было нечего, и «всё открылось»
+        // тут было бы ложью (см. PickResult.Measured).
+        if (!result.Measured)
+            return "нечего измерять: адреса не нашлись";
 
         var cuts = result.Rows.Where(r => r.Cut.Mark == PickMark.Fail && r.Cut.Note is { } note
             && (note.StartsWith("обрыв", StringComparison.Ordinal) || note.StartsWith("оборвалось", StringComparison.Ordinal)

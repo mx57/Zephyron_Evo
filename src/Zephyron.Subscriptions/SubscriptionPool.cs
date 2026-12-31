@@ -157,6 +157,13 @@ public static class SubscriptionPool
     /// </remarks>
     public static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(30);
 
+    // Быстрый переход по вкладкам не должен заново бить одну и ту же
+    // недоступную панель. Успешные ответы не кэшируются: после восстановления
+    // сети следующий обычный заход сразу получает новый список.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (DateTimeOffset Until, SubscriptionRead Read)> FailedReads = new(StringComparer.Ordinal);
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ReadGates = new(StringComparer.Ordinal);
+    internal static readonly TimeSpan FailedReadCooldown = TimeSpan.FromSeconds(30);
+
     /// <summary>
     /// До какого возраста запасом можно запускать движки, не дожидаясь панели.
     /// </summary>
@@ -175,12 +182,12 @@ public static class SubscriptionPool
     /// перечитывания без живых выходов.
     /// </para>
     /// <para>
-    /// 18.11 — неделя вместо суток: запас от позавчера заставлял запуск ждать молчащую
-    /// панель 12 с и всё равно брать тот же запас. Устаревший список заменится сам:
-    /// панель спрашивается сразу после запуска, и новые серверы встают перезапуском.
+    /// Запуск больше не ждёт панель из-за возраста запаса. Даже старый список
+    /// используется как временный, а обновление панели идёт после подъёма
+    /// движков и предложит перезапуск только если серверы изменились.
     /// </para>
     /// </remarks>
-    public static readonly TimeSpan StartFromReserveFor = TimeSpan.FromDays(7);
+    public static readonly TimeSpan StartFromReserveFor = Timeout.InfiniteTimeSpan;
 
     /// <summary>Подписка из запаса без панели — для запуска; <c>null</c> — запас не годится, читать как обычно.</summary>
     internal static PoolPart? Deferred(PoolSource source, string folder, DateTimeOffset now)
@@ -191,7 +198,7 @@ public static class SubscriptionPool
         var age = now - kept.At;
 
         // Свежий читается без сети и так, и спрашивать его потом незачем.
-        if (age < FreshFor || age >= StartFromReserveFor)
+        if (age < FreshFor || (StartFromReserveFor != Timeout.InfiniteTimeSpan && age >= StartFromReserveFor))
             return null;
 
         return new PoolPart(source, kept.Info.Servers, false, kept.At, null, kept.Info, Deferred: true);
@@ -219,6 +226,56 @@ public static class SubscriptionPool
     {
         var folder = reserveDirectory ?? DefaultReserveDirectory;
 
+        string cacheKey = Path.GetFullPath(folder) + "\n" + url;
+        if (!force && TryFailedRead(cacheKey, out var cached))
+            return cached;
+
+        var gate = ReadGates.GetOrAdd(cacheKey, _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!force && TryFailedRead(cacheKey, out cached))
+                return cached;
+
+            var read = await ReadOneCoreAsync(url, force, cancellationToken, folder, reserveDirectory is null);
+            if (read.Source is SubscriptionReadSource.Panel or SubscriptionReadSource.Fresh
+                && read.Info is { Servers.Count: > 0 })
+                FailedReads.TryRemove(cacheKey, out _);
+            else
+                FailedReads[cacheKey] = (DateTimeOffset.UtcNow + FailedReadCooldown, read);
+            return read;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static bool TryFailedRead(string key, out SubscriptionRead read)
+    {
+        if (FailedReads.TryGetValue(key, out var entry))
+        {
+            if (DateTimeOffset.UtcNow < entry.Until)
+            {
+                read = entry.Read;
+                return true;
+            }
+
+            FailedReads.TryRemove(key, out _);
+        }
+
+        read = null!;
+        return false;
+    }
+
+    private static async Task<SubscriptionRead> ReadOneCoreAsync(
+        string url,
+        bool force,
+        CancellationToken cancellationToken,
+        string folder,
+        bool recordUsage)
+    {
+
         if (!force && LoadReserve(folder, url) is { } fresh
             && fresh.Info.Servers.Count > 0
             && DateTimeOffset.Now - fresh.At < FreshFor)
@@ -241,7 +298,7 @@ public static class SubscriptionPool
             // Расход — для полоски и прогноза на вкладке VPN (SubscriptionUsage, 19.10).
             // Только при своей папке запаса: чужая — это проверка, и писать
             // её подписки в историю рабочей установки незачем.
-            if (reserveDirectory is null)
+            if (recordUsage)
                 SubscriptionUsage.Record(url, info, DateTimeOffset.Now);
 
             if (info.Servers.Count > 0 || info.Errors.Count == 0)

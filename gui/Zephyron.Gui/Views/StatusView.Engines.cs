@@ -16,9 +16,9 @@ public partial class StatusView
     private bool _readingMeters;
     private (long Up, long Down, DateTimeOffset At)? _lastTotals;
 
-    private async Task ReadMetersAsync(SupervisorState? state, bool running, bool tunnel)
+    private async Task ReadMetersAsync(SupervisorState? state, bool running, bool tunnel, CancellationToken cancellationToken)
     {
-        if (!running)
+        if (!running || !tunnel)
         {
             _lastTotals = null;
             StatCpu.Text = StatMem.Text = string.Empty;
@@ -37,20 +37,21 @@ public partial class StatusView
             var (engines, totals) = await Task.Run(async () =>
             {
                 var used = Load.Sample(state);
-                (long Up, long Down)? moved = tunnel ? await TunnelStatus.TotalsAsync(CancellationToken.None) : null;
+                (long Up, long Down)? moved = tunnel ? await TunnelStatus.TotalsAsync(cancellationToken) : null;
                 return (used, moved);
-            });
+            }, cancellationToken);
 
-            if (!IsLoaded)
+            if (!IsLoaded || cancellationToken.IsCancellationRequested)
                 return;
 
             var size = Zephyron.Subscriptions.SubscriptionUsage.Size;
             StatCpu.Text = "ЦП " + EngineLoad.Cores(engines);
-            StatMem.Text = "Память " + (engines.Count > 0 ? size(engines.Sum(e => e.Memory)) : "—");
+            StatMem.Text = "Память движков " + (engines.Count > 0 ? size(engines.Sum(e => e.Memory)) : "—");
 
             var now = DateTimeOffset.Now;
 
-            if (totals is { } t && _lastTotals is { } last && t.Up >= last.Up && t.Down >= last.Down && now > last.At)
+            if (totals is { } t && _lastTotals is { } last && t.Up >= last.Up && t.Down >= last.Down && now > last.At
+                && (t.Up > last.Up || t.Down > last.Down))
             {
                 double seconds = (now - last.At).TotalSeconds;
                 StatDown.Text = Mbit(t.Down - last.Down, seconds);
@@ -61,8 +62,15 @@ public partial class StatusView
             {
                 SpanDown.Visibility = SpanUp.Visibility = Visibility.Collapsed;
             }
+            else if (_lastTotals is { })
+            {
+                SpanDown.Visibility = SpanUp.Visibility = Visibility.Collapsed;
+            }
 
             _lastTotals = totals is { } c ? (c.Up, c.Down, now) : null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
         }
         catch (Exception)
         {

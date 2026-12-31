@@ -351,6 +351,7 @@ public sealed class SubRow : System.ComponentModel.INotifyPropertyChanged
 public partial class VpnView : UserControl
 {
     private readonly ServerHealthCache _health = ServerHealthCache.Load();
+    private readonly DirectPingCache _directPing = DirectPingCache.Load();
 
     private SubscriptionBook _book = new();
     private List<SubRow> _rows = [];
@@ -370,6 +371,11 @@ public partial class VpnView : UserControl
 
     /// <summary>Открыть добавление подписки при ближайшем показе вкладки.</summary>
     internal static bool OpenAddOnShow { get; set; }
+
+    // Все фоновые пробы принадлежат показу вкладки. После ухода страницы
+    // отменяем их, чтобы DispatcherTimer и незавершённый TCP-замер не держали
+    // VpnView в памяти до следующего открытия окна.
+    private CancellationTokenSource _viewLifetime = new();
 
     public VpnView()
     {
@@ -397,6 +403,27 @@ public partial class VpnView : UserControl
 
         Loaded += async (_, _) =>
         {
+            if (_viewLifetime.IsCancellationRequested)
+            {
+                _viewLifetime.Dispose();
+                _viewLifetime = new CancellationTokenSource();
+            }
+
+            // Не начинаем сетевые задачи в тот же кадр, в котором вкладка
+            // может быть закрыта. Это убирает удержание страницы при быстром
+            // листании и даёт WPF сначала показать её каркас.
+            try
+            {
+                await Task.Delay(50, _viewLifetime.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!IsLoaded)
+                return;
+
             // Фокус — на вкладку, иначе Ctrl+V («Из буфера») не дошёл бы до неё:
             // после перехода из меню фокус остаётся на пункте меню.
             Focus();
@@ -411,9 +438,10 @@ public partial class VpnView : UserControl
             _settingsStamp = SettingsStamp();
             _exitTimer.Start();
             await load;
+            if (!IsLoaded) return;
 
             // Быстрый замер до самих серверов (TCP, 3 с) — цифры в списке сразу, как в других клиентах.
-            _ = TcpSweepAsync();
+            _ = TcpSweepAsync(_viewLifetime.Token);
 
             // «VPN» без подписок на «Обзоре»: пришли добавить (StatusView.OnExit).
             if (OpenAddOnShow)
@@ -423,35 +451,30 @@ public partial class VpnView : UserControl
             }
         };
 
-        Unloaded += (_, _) =>
-        {
-            _work?.Cancel();
-            _reading?.Cancel();
-            _exitTimer.Stop();
-            _reshowTimer?.Stop();
-        };
+        Unloaded += (_, _) => StopBackgroundWork();
 
-        _exitTimer.Tick += async (_, _) =>
-        {
-            // Ушедший раздел гасит свой таймер: включённый таймер держал бы его навсегда.
-            if (!IsLoaded)
-            {
-                _exitTimer.Stop();
-                return;
-            }
+        _exitTimer.Tick += OnExitTimer;
+    }
 
-            // Режим, путь или локальный прокси сменили в трее или на другой вкладке.
-            var stamp = SettingsStamp();
-            if (stamp != _settingsStamp)
-            {
-                _settingsStamp = stamp;
-                Reshow();
-            }
+    /// <summary>Останавливает всё, что может удерживать вкладку после ухода из окна.</summary>
+    private void StopBackgroundWork()
+    {
+        _viewLifetime.Cancel();
+        _work?.Cancel();
+        _reading?.Cancel();
+        _warpWatch?.Cancel();
+        _exitTimer.Stop();
+        _exitTimer.Tick -= OnExitTimer;
+        _reshowTimer?.Stop();
+        if (_reshowTimer is not null)
+            _reshowTimer.Tick -= OnReshowTimer;
+    }
 
-            await ShowExitAsync();
-            await ProbeExitAsync();
-            await RefreshMeasuresAsync();
-        };
+    protected override void OnVisualParentChanged(DependencyObject? oldParent)
+    {
+        base.OnVisualParentChanged(oldParent);
+        if (VisualParent is null)
+            StopBackgroundWork();
     }
 
     /// <summary>
@@ -466,6 +489,27 @@ public partial class VpnView : UserControl
     private readonly System.Windows.Threading.DispatcherTimer _exitTimer = new() { Interval = TimeSpan.FromSeconds(3) };
 
     private DateTime _settingsStamp;
+
+    private async void OnExitTimer(object? sender, EventArgs e)
+    {
+        // Ушедший раздел гасит свой таймер: включённый таймер держал бы его навсегда.
+        if (!IsLoaded)
+        {
+            _exitTimer.Stop();
+            return;
+        }
+
+        var stamp = SettingsStamp();
+        if (stamp != _settingsStamp)
+        {
+            _settingsStamp = stamp;
+            Reshow();
+        }
+
+        await ShowExitAsync();
+        await ProbeExitAsync();
+        await RefreshMeasuresAsync();
+    }
 
     /// <summary>Кладёт элемент с полки в правый слот шапки карточки.</summary>
     private static void Shelve(DependencyObject card, FrameworkElement slot)
@@ -526,12 +570,13 @@ public partial class VpnView : UserControl
         if (_asking)
             return;
 
+        int revision = VpnConnection.Shared.Revision;
         _asking = true;
         (string? server, bool automatic) answer;
 
         try
         {
-            answer = await TunnelStatus.CurrentExitAsync(CancellationToken.None);
+            answer = await VpnConnection.Shared.ReadAsync();
         }
         finally
         {
@@ -540,7 +585,7 @@ public partial class VpnView : UserControl
 
         var (server, automatic) = answer;
 
-        if (!IsLoaded)
+        if (!IsLoaded || revision != VpnConnection.Shared.Revision)
             return;
 
         bool moved = _live.Server != server || !_live.Running;
@@ -670,9 +715,9 @@ public partial class VpnView : UserControl
 
         if (tag is null)
         {
-            CurrentName.Text = choosing || !running ? "Выберите сервер" : "Выход без названия";
+            CurrentName.Text = running ? VpnConnection.Display(live, VpnConnection.Shared.Changing) : "Выберите сервер";
 
-            if (running && !choosing)
+            if (running && !choosing && !VpnConnection.Shared.Changing)
                 sub.Add("движок не назвал выход");
 
             ShowFlag(string.Empty);
@@ -680,7 +725,8 @@ public partial class VpnView : UserControl
         else
         {
             var (country, name) = CountryTag.Split(tag);
-            CurrentName.Text = tag == "direct" ? "Мимо VPN"
+            CurrentName.Text = VpnConnection.Shared.Changing ? "Переключение…"
+                : tag == "direct" ? "Мимо VPN"
                 : tag == Warp.MasqueTag ? "Cloudflare WARP" : name.Length > 0 ? name : tag;
 
             if (tag == Warp.MasqueTag)
@@ -1291,7 +1337,7 @@ public partial class VpnView : UserControl
     /// <summary>Задержка до самого сервера (TCP) по тегу — быстрый замер при открытии и по «Замерить все».</summary>
     private readonly Dictionary<string, double?> _tcp = new(StringComparer.Ordinal);
 
-    private async Task TcpSweepAsync()
+    private async Task TcpSweepAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -1304,10 +1350,13 @@ public partial class VpnView : UserControl
             if (servers.Count == 0)
                 return;
 
-            var found = await TcpPing.MeasureManyAsync(servers, TimeSpan.FromSeconds(3), CancellationToken.None);
+            var found = await TcpPing.MeasureManyAsync(servers, TimeSpan.FromSeconds(3), cancellationToken);
 
             foreach (var (tag, ms) in found)
                 _tcp[tag] = ms;
+
+            _directPing.Set(found);
+            _directPing.Save();
 
             if (IsLoaded)
                 Reshow();
@@ -1330,8 +1379,10 @@ public partial class VpnView : UserControl
         // Выбран TCP — только время до сервера, как в v2rayN (владелец 06.12).
         if (!_pingVpn)
         {
-            return _tcp.ContainsKey(tag)
-                ? tcp is { } ms
+            var shared = tcp ?? _directPing.Find(tag, TimeSpan.FromMinutes(10))?.LatencyMs;
+            var knownDirect = _tcp.ContainsKey(tag) || _directPing.Find(tag, TimeSpan.FromMinutes(10)) is not null;
+            return knownDirect
+                ? shared is { } ms
                     ? ($"{ms:0} мс", (Brush)FindResource(ms > 200 ? "Warn" : "Ok"),
                         "Время до сервера (TCP), как в v2rayN. Работает ли через сервер VPN, этот замер не говорит — для этого «Через VPN».", true)
                     : ("—", faint, "Не ответил на TCP. У Hysteria2, TUIC и WireGuard TCP нет — их меряет «Через VPN».", false)
@@ -1427,7 +1478,7 @@ public partial class VpnView : UserControl
         Reshow();
 
         if (!_pingVpn && _tcp.Count == 0)
-            _ = TcpSweepAsync();
+            _ = TcpSweepAsync(_viewLifetime.Token);
     }
 
     private static void Save(Func<AppSettings, AppSettings> change)
@@ -1806,11 +1857,13 @@ public partial class VpnView : UserControl
     private void ShowWarp(AppSettings settings)
     {
         bool on = TunnelPaths.Of(settings) == TunnelPath.Warp;
-        bool hasVpn = _book.Entries.Count + (_book.Keys.Count > 0 ? 1 : 0) > 0;
+        bool hasVpn = settings.HasSubscriptionExit;
         var file = Warp.FileName();
 
-        var exitServer = Warp.Exits()[0];
-        WarpMs.Text = Seen(exitServer.Tag) is { Success: true, LatencyMs: { } ms } ? $"{ms:0} мс" : "—";
+        var exitServer = Warp.Exits().FirstOrDefault();
+        WarpMs.Text = exitServer is not null && Seen(exitServer.Tag) is { Success: true, LatencyMs: { } ms }
+            ? $"{ms:0} мс"
+            : "—";
         WarpSource.Text = file is null ? "встроенный (aether)" : $"свой файл «{file}»";
         WarpFileRemove.Visibility = file is null ? Visibility.Collapsed : Visibility.Visible;
 
@@ -3673,6 +3726,9 @@ public partial class VpnView : UserControl
                 seen = await Task.Run(() => WarpTrace.ReadAsync(token), token);
                 verdict = WarpTrace.Judge(seen, expected);
 
+                if (verdict == WarpExitVerdict.Outside)
+                    WarpExitLine.Text = "Проверочный запрос прошёл вне WARP. Перепроверяю…";
+
                 if (verdict == WarpExitVerdict.Match)
                     break;
 
@@ -3699,6 +3755,8 @@ public partial class VpnView : UserControl
                     ? $"WARP работает, выход: {CountryName(code2)}{Colo(seen)}." + (settings.WarpCountryTag is null ? string.Empty
                         : " Страну сервера по названию определить не удалось, поэтому сверять нечего.")
                     : "WARP работает.",
+            WarpExitVerdict.Outside => "Проверочный запрос прошёл вне WARP. Проверьте подключение и маршруты.",
+            WarpExitVerdict.UnknownCountry => "WARP отвечает, но подтвердить страну выхода не удалось.",
             WarpExitVerdict.Mismatch =>
                 $"Выбрана другая страна, но Cloudflare видит {CountryName(seen!.Country ?? "?")}. "
                 + "Если вы только что сменили страну, перезапустите движки." + retry,
@@ -3801,7 +3859,7 @@ public partial class VpnView : UserControl
     private void OnAddToggle(object sender, RoutedEventArgs e) => OpenAdd(pasteOnOpen: false);
 
     /// <summary>Свой файл WARP: выбор .conf, проверка, и WARP сразу берёт его.</summary>
-    private void OnWarpFile(object sender, RoutedEventArgs e)
+    private async void OnWarpFile(object sender, RoutedEventArgs e)
     {
         var dialog = new Microsoft.Win32.OpenFileDialog
         {
@@ -3826,9 +3884,18 @@ public partial class VpnView : UserControl
             ShowWarp(next);
             ShowPick(next);
             Reshow();
-            Status.Text = $"Туннель идёт через WARP, через ваш файл «{System.IO.Path.GetFileName(dialog.FileName)}». "
-                + "Вступит в силу после перезапуска движков.";
+            Status.Text = $"Туннель идёт через WARP, через ваш файл «{System.IO.Path.GetFileName(dialog.FileName)}».";
             this.Offer("Загружен файл WARP");
+
+            if (EngineControl.IsRunning)
+            {
+                Status.Text += " Перезапускаю движки…";
+                await ApplyPathAsync(TunnelPath.Warp);
+            }
+            else
+            {
+                Status.Text += " Вступит в силу при запуске обхода.";
+            }
         }
         catch (Exception ex)
         {
@@ -3836,7 +3903,7 @@ public partial class VpnView : UserControl
         }
     }
 
-    private void OnWarpFileRemove(object sender, RoutedEventArgs e)
+    private async void OnWarpFileRemove(object sender, RoutedEventArgs e)
     {
         try
         {
@@ -3845,8 +3912,18 @@ public partial class VpnView : UserControl
             var settings = AppSettings.Load(AppSettings.DefaultPath);
             ShowWarp(settings);
             ShowPick(settings);
-            Status.Text = "Свой файл WARP убран: WARP снова встроенный. Вступит в силу после перезапуска движков.";
+            Status.Text = "Свой файл WARP убран: WARP снова встроенный.";
             this.Offer("WARP снова встроенный");
+
+            if (EngineControl.IsRunning)
+            {
+                Status.Text += " Перезапускаю движки…";
+                await ApplyPathAsync(TunnelPaths.Of(settings));
+            }
+            else
+            {
+                Status.Text += " Вступит в силу при запуске обхода.";
+            }
         }
         catch (Exception ex)
         {
@@ -4581,7 +4658,7 @@ public partial class VpnView : UserControl
         }
 
         if (onlyTag is null)
-            _ = TcpSweepAsync();
+            _ = TcpSweepAsync(_viewLifetime.Token);
 
         var singBox = FindSingBox();
 
@@ -4878,10 +4955,12 @@ public partial class VpnView : UserControl
             // от того, как пройдёт перерисовка. Стояло последним, и любая
             // её заминка съедала уведомление целиком: настройка менялась
             // молча, а человек узнавал об этом в следующий раз.
+            CurrentName.Text = "Переключение…";
             bool live = await TrySwitchLive(tag);
+            await ShowExitAsync();
 
             if (!live)
-                this.Offer($"Теперь используется {tag}");
+                this.Offer($"Выбран сервер «{tag}»");
 
             Reshow();
 

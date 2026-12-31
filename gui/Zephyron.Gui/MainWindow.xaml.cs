@@ -5,6 +5,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -48,8 +49,15 @@ public partial class MainWindow : Window
 
         Themes.Swapped += ShowPlacedArt;
         Closed += (_, _) => Themes.Swapped -= ShowPlacedArt;
-        Root.SizeChanged += (_, _) => ShowPlacedArt();
-        Loaded += (_, _) => ShowPlacedArt();
+        // Разметка окна вызывает несколько SizeChanged подряд. Не строим кисти
+        // на каждом из них в первом кадре, а объединяем вызовы после первичной
+        // отрисовки. Это убирает стартовый stall и сохраняет обновление темы.
+        Root.SizeChanged += (_, _) => QueuePlacedArt();
+        Loaded += (_, _) => QueuePlacedArt();
+        var windowDispatcher = Dispatcher;
+        Loaded += (_, _) => windowDispatcher.BeginInvoke(
+            DispatcherPriority.ContextIdle,
+            new Action(() => UiStallWatch.Start(windowDispatcher)));
 
         VersionLabel.Text = Version();
         FootVersion.Text = "Zephyron v" + Version();
@@ -129,10 +137,57 @@ public partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _closed = true;
             UpdateNotice.Changed -= _onUpdate;
 
             if (ReferenceEquals(Glass.Root, Root))
                 Glass.Root = null;
+
+            Glass.Release(Root);
+
+            // WPF keeps the first shown window in Application.MainWindow even
+            // after it was closed.  The tray creates a fresh window later, so
+            // retaining the closed one only wastes memory and breaks the
+            // close/open lifecycle.
+            var application = Application.Current;
+            if (application is not null)
+            {
+                var closed = new WeakReference<MainWindow>(this);
+
+                void ClearMainWindow()
+                {
+                    if (!closed.TryGetTarget(out var window))
+                        return;
+
+                    if (ReferenceEquals(application.MainWindow, window))
+                        application.MainWindow = null;
+                }
+
+                if (application.Dispatcher.CheckAccess())
+                    ClearMainWindow();
+                else
+                    application.Dispatcher.Invoke(DispatcherPriority.Send, ClearMainWindow);
+            }
+
+            // Break page-to-window chains before the closed visual tree is
+            // handed back to WPF. Pages cancel their work on Unloaded, but a
+            // queued callback or a static visual helper can otherwise retain
+            // the whole shell until the dispatcher is torn down.
+            UpdateProgressWindow.CancelAll();
+            foreach (var child in OwnedWindows.Cast<Window>().ToArray())
+            {
+                try { child.Close(); } catch (Exception) { }
+            }
+
+            Section.Content = null;
+            RoutesHost.Content = null;
+            OnboardingHost.Content = null;
+            foreach (var status in _kept.Values.OfType<StatusView>())
+                status.ReleaseForClose();
+            _kept.Clear();
+            BackdropLayer.Fill = null;
+            PlacedGround.Fill = PlacedArt.Fill = null;
+
         };
 
         // Запуск в трей: окно появится позже — тогда и предложим.
@@ -140,8 +195,10 @@ public partial class MainWindow : Window
 
         // Живой фон темы играет, только пока окно видно: в трее и свёрнутым
         // он перерисовывал бы окно впустую.
-        IsVisibleChanged += (_, _) => BackdropVideo.Update();
-        StateChanged += (_, _) => BackdropVideo.Update();
+        // Запуск MediaPlayer не должен конкурировать с первым кадром окна.
+        // Обновление фона объединяется и уходит после первичной отрисовки.
+        IsVisibleChanged += (_, _) => QueueBackdropUpdate();
+        StateChanged += (_, _) => QueueBackdropUpdate();
 
         // Свернули или скрыли — таймер состояния не читает файл (ShowTopDot).
         IsVisibleChanged += (_, _) => ShowTopDot();
@@ -186,6 +243,9 @@ public partial class MainWindow : Window
 
     /// <summary>Проверка обновления и прогрев «Маршрутов» уже запускались в этом процессе.</summary>
     private static bool _startedOnce;
+
+    // Queued update callbacks must not resurrect a closed tray window.
+    private bool _closed;
 
     /// <summary>
     /// Сколько окно, спрятанное в трей, ждёт, прежде чем закрыться по-настоящему.
@@ -348,7 +408,7 @@ public partial class MainWindow : Window
     /// </remarks>
     private void OfferUpdateOnce()
     {
-        if (_updateOffered || !IsVisible || WindowState == WindowState.Minimized)
+        if (_closed || _updateOffered || !IsVisible || WindowState == WindowState.Minimized)
             return;
 
         var release = UpdateNotice.Available;
@@ -365,20 +425,32 @@ public partial class MainWindow : Window
         {
             Journal.Write("обновление", $"автообновление: ставлю {release!.Version}");
             Open("status");
+            var weak = new WeakReference<MainWindow>(this);
             Dispatcher.BeginInvoke(new Action(() =>
-                (Section.Content as StatusView)?.Updates.Install(askFirst: false)),
+            {
+                if (weak.TryGetTarget(out var window) && !window._closed && window.IsVisible)
+                    (window.Section.Content as StatusView)?.Updates.Install(askFirst: false);
+            }),
                 DispatcherPriority.Loaded);
             return;
         }
 
         // Следующим ходом очереди: из IsVisibleChanged модальное окно
         // поднимать рано — главное ещё не дорисовано.
-        Dispatcher.BeginInvoke(new Action(() => ShowUpdateWindow(release!)), DispatcherPriority.ApplicationIdle);
+        var owner = new WeakReference<MainWindow>(this);
+        Dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (owner.TryGetTarget(out var window) && !window._closed && window.IsVisible)
+                window.ShowUpdateWindow(release!);
+        }), DispatcherPriority.ApplicationIdle);
     }
 
     /// <summary>Окно «Доступно обновление» и то, что человек в нём выбрал.</summary>
     public void ShowUpdateWindow(ReleaseInfo release)
     {
+        if (_closed || !IsVisible)
+            return;
+
         var window = new UpdateWindow(release) { Owner = this };
         window.ShowDialogDimmed();
 
@@ -403,8 +475,12 @@ public partial class MainWindow : Window
                 // закачки и ошибки, и путь установки один.
                 Open("status");
                 var chosen = window.Chosen ?? release;
+                var owner = new WeakReference<MainWindow>(this);
                 Dispatcher.BeginInvoke(new Action(() =>
-                    (Section.Content as StatusView)?.Updates.Install(chosen, askFirst: false)),
+                {
+                    if (owner.TryGetTarget(out var main) && !main._closed && main.IsVisible)
+                        (main.Section.Content as StatusView)?.Updates.Install(chosen, askFirst: false);
+                }),
                     DispatcherPriority.Loaded);
                 break;
         }
@@ -534,6 +610,12 @@ public partial class MainWindow : Window
 
             return;
         }
+
+        // Cancel network work before WPF starts closing owned windows. This
+        // avoids a queued update-progress callback retaining the shell.
+        UpdateProgressWindow.CancelAll();
+        foreach (var status in _kept.Values.OfType<StatusView>())
+            status.ReleaseForClose();
 
         base.OnClosing(e);
     }
@@ -857,16 +939,76 @@ public partial class MainWindow : Window
             var place = new Rect(left, top, width, height);
 
             PlacedGround.Fill = TryFindResource(HomePlacement.GroundKey) as Brush;
-            PlacedArt.Fill = new ImageBrush(image) { Stretch = Stretch.Fill, ViewportUnits = BrushMappingMode.Absolute, Viewport = place };
-            PlacedArt.OpacityMask = HomePlacement.Feather(place);
+
+            if (!ReferenceEquals(_placedArtImage, image) || _placedArtBrush is null || _placedArtRect != place)
+            {
+                _placedArtImage = image;
+                _placedArtRect = place;
+                _placedArtBrush = new ImageBrush(image)
+                {
+                    Stretch = Stretch.Fill,
+                    ViewportUnits = BrushMappingMode.Absolute,
+                    Viewport = place,
+                };
+                _placedArtMask = HomePlacement.Feather(place);
+            }
+
+            PlacedArt.Fill = _placedArtBrush;
+            PlacedArt.OpacityMask = _placedArtMask;
             PlacedGround.Visibility = PlacedArt.Visibility = Visibility.Visible;
         }
         else
         {
+            _placedArtImage = null;
+            _placedArtBrush = null;
+            _placedArtMask = null;
+            _placedArtRect = Rect.Empty;
             PlacedGround.Visibility = PlacedArt.Visibility = Visibility.Collapsed;
             PlacedGround.Fill = PlacedArt.Fill = null;
             PlacedArt.OpacityMask = null;
         }
+    }
+
+    private bool _placedArtQueued;
+    private System.Windows.Media.Imaging.BitmapSource? _placedArtImage;
+    private ImageBrush? _placedArtBrush;
+    private Brush? _placedArtMask;
+    private Rect _placedArtRect;
+
+    private void QueuePlacedArt()
+    {
+        if (_placedArtQueued || Dispatcher.HasShutdownStarted)
+            return;
+
+        _placedArtQueued = true;
+        var weak = new WeakReference<MainWindow>(this);
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            if (weak.TryGetTarget(out var window))
+            {
+                window._placedArtQueued = false;
+                window.ShowPlacedArt();
+            }
+        }));
+    }
+
+    private bool _backdropUpdateQueued;
+
+    private void QueueBackdropUpdate()
+    {
+        if (_backdropUpdateQueued || Dispatcher.HasShutdownStarted)
+            return;
+
+        _backdropUpdateQueued = true;
+        var weak = new WeakReference<MainWindow>(this);
+        Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() =>
+        {
+            if (weak.TryGetTarget(out var window))
+            {
+                window._backdropUpdateQueued = false;
+                BackdropVideo.Update();
+            }
+        }));
     }
 
     /// <summary>Режим слоя и знака по ключу цвета состояния (ShowTopDot).</summary>
@@ -931,6 +1073,7 @@ public partial class MainWindow : Window
         }
 
         bool pending = _restartPending && on && mode != FieldMode.Starting;
+        RestartButton.ToolTip = pending ? _pendingSummary : null;
         RestartButton.Content = pending ? "Перезапустить: есть изменения" : "Перезапустить обход";
 
         AppSettings settings;
@@ -1031,13 +1174,20 @@ public partial class MainWindow : Window
     internal void RefreshNav() => ShowState();
 
     /// <summary>Пересчитывает число маршрутов для пункта меню (вне потока окна).</summary>
-    public async void RefreshRouteCount()
+    public void RefreshRouteCount() => _ = RefreshRouteCountAsync(new WeakReference<MainWindow>(this));
+
+    private static async Task RefreshRouteCountAsync(WeakReference<MainWindow> weak)
     {
         try
         {
-            _routeCount = await Task.Run(() =>
+            var count = await Task.Run(() =>
                 Zephyron.Core.Services.ServiceCatalog.All.Count + UserRulesFile.Load().Entries.Count(e => e.Enabled));
-            ShowState();
+
+            if (weak.TryGetTarget(out var window) && window.IsLoaded)
+            {
+                window._routeCount = count;
+                window.ShowState();
+            }
         }
         catch (Exception)
         {
@@ -1102,7 +1252,9 @@ public partial class MainWindow : Window
         if (!EngineInputs.Differs())
             return;
 
-        ToastTitle.Text = $"{what}. Изменения вступят в силу после перезапуска обхода";
+        var sections = EngineInputs.PendingSummary();
+        _pendingSummary = sections.Length == 0 ? null : $"Ждут перезапуска — {sections}";
+        ToastTitle.Text = _pendingSummary ?? $"{what}. Изменения вступят в силу после перезапуска обхода";
 
         ToastAct.IsEnabled = true;
         ToastAct.Visibility = Visibility.Visible;
@@ -1125,6 +1277,7 @@ public partial class MainWindow : Window
 
     /// <summary>Движки ещё работают по старой настройке: слово в полосе — «Ждёт перезапуска».</summary>
     private bool _restartPending;
+    private string? _pendingSummary;
 
     /// <summary>Отсчёт до ухода тоста идёт (его останавливает «Перезапускаю…» и наведённая мышь).</summary>
     private bool _toastArmed;
@@ -1156,7 +1309,9 @@ public partial class MainWindow : Window
     /// уведомление показано, и когда нет (после мастера первого запуска):
     /// иначе следующий запуск той же версии принял бы её за новую.
     /// </remarks>
-    private async void ShowWhatsNewIfDue()
+    private void ShowWhatsNewIfDue() => ShowWhatsNewIfDueAsync(new WeakReference<MainWindow>(this));
+
+    private static async void ShowWhatsNewIfDueAsync(WeakReference<MainWindow> weak)
     {
         try
         {
@@ -1164,8 +1319,8 @@ public partial class MainWindow : Window
             await Task.Delay(TimeSpan.FromSeconds(1.5));
 
             // Окно спрятано в трее (автозапуск) — диалог не всплывает сам: покажется при следующем открытии.
-            if (IsVisible)
-                WhatsNewWindow.ShowIfDue(this);
+            if (weak.TryGetTarget(out var window) && window.IsVisible)
+                WhatsNewWindow.ShowIfDue(window);
         }
         catch (Exception)
         {
@@ -1344,6 +1499,7 @@ public partial class MainWindow : Window
         _powerBusy = doing is not null;
         PowerButton.IsEnabled = doing is null;
         PowerButton.Tag = doing is null ? null : "busy";
+        PowerBusyAnimation(PowerButton, doing is not null);
 
         if (doing is not null)
         {
@@ -1354,6 +1510,78 @@ public partial class MainWindow : Window
 
     private async void OnPower(object sender, RoutedEventArgs e) => await TogglePowerAsync("кнопка в боковом меню");
 
+    private static TranslateTransform? PowerSpecularTransform(ToggleButton button) =>
+        button.Template.FindName("SpecularMove", button) as TranslateTransform;
+
+    /// <summary>Visible transition feedback that remains available when decorative motion is disabled.</summary>
+    private static void PowerBusyAnimation(ToggleButton button, bool active)
+    {
+        if (button.Template.FindName("Specular", button) is not Border specular
+            || PowerSpecularTransform(button) is not { } move)
+            return;
+
+        var spin = button.Template.FindName("Spin", button) as RotateTransform;
+        specular.BeginAnimation(UIElement.OpacityProperty, null);
+        move.BeginAnimation(TranslateTransform.XProperty, null);
+        move.BeginAnimation(TranslateTransform.YProperty, null);
+        spin?.BeginAnimation(RotateTransform.AngleProperty, null);
+
+        if (!active)
+        {
+            specular.Opacity = 0;
+            move.X = 0;
+            move.Y = 0;
+            return;
+        }
+
+        specular.Opacity = 0;
+        var shine = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = TimeSpan.FromMilliseconds(900),
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        shine.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        shine.KeyFrames.Add(new EasingDoubleKeyFrame(0.52, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(320))));
+        shine.KeyFrames.Add(new EasingDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(900))));
+        specular.BeginAnimation(UIElement.OpacityProperty, shine);
+
+        move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(-180, 180,
+            TimeSpan.FromMilliseconds(900))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseInOut },
+        });
+
+        spin?.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(0, 360,
+            TimeSpan.FromMilliseconds(1200)) { RepeatBehavior = RepeatBehavior.Forever });
+    }
+
+    private void OnPowerMouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not ToggleButton button || button.ActualWidth <= 0 || button.ActualHeight <= 0)
+            return;
+
+        var move = PowerSpecularTransform(button);
+        if (move is null)
+            return;
+
+        var point = e.GetPosition(button);
+        move.BeginAnimation(TranslateTransform.XProperty, null);
+        move.BeginAnimation(TranslateTransform.YProperty, null);
+        move.X = Math.Clamp(point.X - button.ActualWidth / 2, -button.ActualWidth / 2, button.ActualWidth / 2);
+        move.Y = Math.Clamp(point.Y - button.ActualHeight / 2, -button.ActualHeight / 2, button.ActualHeight / 2);
+    }
+
+    private void OnPowerMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (sender is not ToggleButton button || PowerSpecularTransform(button) is not { } move)
+            return;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        move.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+        move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { EasingFunction = ease });
+    }
+
     /// <summary>Включить обход или выключить: та же логика, что в трее, и Ctrl+Enter.</summary>
     private async Task TogglePowerAsync(string who)
     {
@@ -1362,7 +1590,15 @@ public partial class MainWindow : Window
 
         bool stopping = EffectiveMode() != FieldMode.Off || EngineControl.IsRunning;
         PowerBusy(stopping ? "Выключаю…" : "Запускаю…");
-        PowerButton.IsChecked = stopping;
+        // Пока операция идёт, намерение уже принято. Показываем включённое
+        // состояние и для запуска, иначе подпись «Запускаю…» соседствует с
+        // видом выключенной кнопки.
+        PowerButton.IsChecked = true;
+
+        // Сборка списков и конфигурации может занять несколько секунд. Отдаём
+        // первый кадр WPF до этой работы, чтобы обводка и подпись появлялись
+        // сразу после щелчка, а не только после завершения подготовки.
+        await Dispatcher.Yield(DispatcherPriority.Render);
 
         try
         {

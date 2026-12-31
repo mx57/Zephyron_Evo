@@ -17,6 +17,9 @@ public sealed record RouteConflict
 
     /// <summary>Перекрыто целиком — проигравшее правило не действует вовсе.</summary>
     public required bool Entirely { get; init; }
+
+    public string Difference => Winner.Mode != Loser.Mode ? "разные режимы"
+        : Winner.Mode == RoutingMode.Proxy ? "разные серверы" : "разные рецепты";
 }
 
 /// <summary>
@@ -47,6 +50,30 @@ public sealed record RouteConflict
 /// </remarks>
 public static class RouteConflicts
 {
+    /// <summary>
+    /// Возвращает порядок с более узкими правилами перед перекрывающими их.
+    /// Исходный набор не меняется, одинаковый порядок сохраняется.
+    /// </summary>
+    public static IReadOnlyList<RoutingRule> RecommendedOrder(RuleSet ruleSet)
+    {
+        var result = ruleSet.Rules.ToList();
+
+        foreach (var conflict in Find(ruleSet))
+        {
+            int winner = result.IndexOf(conflict.Winner);
+            int loser = result.IndexOf(conflict.Loser);
+
+            if (winner < 0 || loser < 0 || loser < winner)
+                continue;
+
+            result.RemoveAt(loser);
+            winner = result.IndexOf(conflict.Winner);
+            result.Insert(winner, conflict.Loser);
+        }
+
+        return result;
+    }
+
     public static IReadOnlyList<RouteConflict> Find(RuleSet ruleSet)
     {
         // Порядок здесь тот же, в котором правила и вычисляются: RuleEngine.Build
@@ -85,7 +112,7 @@ public static class RouteConflicts
                 // Первое совпавшее и решает: дальше по списку до этого
                 // имени дело уже не дойдёт, и правило, стоящее третьим,
                 // проигрывает не нам, а второму.
-                if (byName[winner].Rule.Mode != byName[loser].Rule.Mode
+                if (DifferentDestination(byName[winner].Rule, byName[loser].Rule)
                     && !Overrides(byName[winner].Rule, byName[loser].Rule))
                 {
                     shadowed.Add((zone, byName[winner].Rule));
@@ -106,6 +133,22 @@ public static class RouteConflicts
         }
 
         return found;
+    }
+
+    private static bool DifferentDestination(RoutingRule first, RoutingRule second)
+    {
+        if (first.Mode != second.Mode)
+            return true;
+
+        static string Server(string? value) =>
+            string.IsNullOrWhiteSpace(value) || value.Equals("auto", StringComparison.OrdinalIgnoreCase) ? "auto" : value;
+
+        return first.Mode switch
+        {
+            RoutingMode.Proxy => !string.Equals(Server(first.Server), Server(second.Server), StringComparison.Ordinal),
+            RoutingMode.Desync => !string.Equals(first.Recipe, second.Recipe, StringComparison.OrdinalIgnoreCase),
+            _ => false,
+        };
     }
 
     /// <summary>

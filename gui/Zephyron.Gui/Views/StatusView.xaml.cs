@@ -35,7 +35,9 @@ public partial class StatusView : UserControl
     private static readonly TimeSpan CalmInterval = TimeSpan.FromSeconds(2);
 
     /// <summary>Период опроса во время запуска: счётчик секунд должен успевать за движками.</summary>
-    private static readonly TimeSpan StartingInterval = TimeSpan.FromSeconds(1);
+    // Быстрый первый кадр после нажатия «Включить/Выключить»: секундный тик
+    // оставлял старую подпись и анимацию до следующего опроса.
+    private static readonly TimeSpan StartingInterval = TimeSpan.FromMilliseconds(250);
 
     /// <summary>
     /// Сколько показывать запуск, прежде чем показать состояние как есть. С запасом больше суммы
@@ -75,8 +77,12 @@ public partial class StatusView : UserControl
     /// <summary>Окно, в котором раздел показан (с Loaded): им гасится слой при уходе.</summary>
     private MainWindow? _host;
 
-    private bool? _oneColumn;
+    // Exit and tunnel counters can wait on localhost for several seconds. A
+    // closed window must cancel those waits instead of being retained by their
+    // async state machines until the network timeout expires.
+    private CancellationTokenSource _viewLifetime = new();
 
+    private bool? _oneColumn;
     private void OnCardsSize(object sender, SizeChangedEventArgs e)
     {
         bool one = e.NewSize.Width < 640;
@@ -126,6 +132,12 @@ public partial class StatusView : UserControl
 
         Loaded += (_, _) =>
         {
+            if (_viewLifetime.IsCancellationRequested)
+            {
+                _viewLifetime.Dispose();
+                _viewLifetime = new CancellationTokenSource();
+            }
+
             // В Unloaded раздел уже вне дерева и Window.GetWindow — null, поэтому окно запоминается здесь.
             _host = Window.GetWindow(this) as MainWindow;
 
@@ -154,14 +166,25 @@ public partial class StatusView : UserControl
 
         Unloaded += (_, _) =>
         {
-            UpdateNotice.Changed -= OnUpdateChanged;
-            Themes.Swapped -= OnThemeSwapped;
-            _refresh.Stop();
-            _clock.Stop();
-
-            // «Обзор» ушёл с экрана — слою и знаку больше нечего показывать от него.
-            FieldPulse(null);
+            ReleaseForClose();
         };
+    }
+
+    /// <summary>Останавливает страницу перед закрытием окна, когда WPF ещё не прислал Unloaded.</summary>
+    internal void ReleaseForClose()
+    {
+        Updates.ReleaseForClose();
+        UpdateNotice.Changed -= OnUpdateChanged;
+        Themes.Swapped -= OnThemeSwapped;
+        _exitEpoch++;
+        _refresh.Stop();
+        _clock.Stop();
+        _viewLifetime.Cancel();
+
+        // «Обзор» ушёл с экрана — слою и знаку больше нечего показывать от него.
+        FieldPulse(null);
+        Events.ItemsSource = null;
+        _host = null;
     }
 
     private ToggleButton VpnPower = null!;
@@ -277,7 +300,7 @@ public partial class StatusView : UserControl
                 if (!IsLoaded)
                     break;
 
-                Show(seen);
+                await ShowAsync(seen);
             }
             while (_updateAgain);
         }
@@ -292,7 +315,7 @@ public partial class StatusView : UserControl
         }
     }
 
-    private void Show(Seen seen)
+    private async Task ShowAsync(Seen seen)
     {
         if (seen.Settings is not { } settings)
         {
@@ -315,11 +338,24 @@ public partial class StatusView : UserControl
         }
 
         ShowState(settings, state, running, seen.SingBoxUp, seen.Coming);
+
+        // Дать WPF отрисовать первый кадр состояния до заполнения карточек.
+        // Иначе стартовый ответ опроса и перестройка всей страницы шли одной
+        // очередью и занимали поток окна сотни миллисекунд.
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (!IsLoaded)
+            return;
+
         ShowCards(settings, running || seen.Coming);
 
-        bool tunnelUp = running && state!.Services.Any(s => s.Name == "sing-box");
-        _ = ReadExitAsync(settings, tunnelUp);
-        _ = ReadMetersAsync(state, running, tunnelUp);
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (!IsLoaded)
+            return;
+
+        bool tunnelUp = running && state!.Services.Any(s => s.Name == "sing-box" && s.Health == ServiceHealth.Healthy);
+        var token = _viewLifetime.Token;
+        _ = ReadExitAsync(settings, tunnelUp, token);
+        _ = ReadMetersAsync(state, running, tunnelUp, token);
     }
 
     // ---- Состояние обхода -----------------------------------------------------------------------
@@ -336,13 +372,12 @@ public partial class StatusView : UserControl
         if (_startingSince is not null && ShowStarting(settings, state, running, coming))
             return;
 
-        _runningSince = running ? state!.StartedAt : null;
-
         if (running)
             AfterWizard = false;
 
         if (!running)
         {
+            _runningSince = null;
             SetState(HomeState.Off, HomeState.Off, HomeState.Off);
             return;
         }
@@ -359,6 +394,10 @@ public partial class StatusView : UserControl
         // Три состояния, а не два: движок, которому не удалась глубокая проверка, ещё несёт трафик,
         // а умерший не несёт ничего.
         bool broken = services.Any(s => s.Health is ServiceHealth.Dead or ServiceHealth.Faulted);
+
+        // Таймер показывает реальную работу обхода, а не только живой процесс супервизора.
+        // Пока обязательный движок запускается или деградировал, остаётся «Запуск»/«частично».
+        _runningSince = healthy ? state!.StartedAt : null;
 
         SetState(
             healthy ? HomeState.Running : broken ? HomeState.Failed : HomeState.Degraded,
@@ -621,6 +660,8 @@ public partial class StatusView : UserControl
     private DateTimeOffset _pingAt;
     private (string From, string Type, string? Address)? _exitInfo;
     private bool _readingExit;
+    private int _exitEpoch;
+    private bool _tunnelUp;
 
     /// <summary>
     /// Спрашивает у движка, через какой сервер идёт трафик, и замеряет его задержку — для карточки VPN.
@@ -630,10 +671,12 @@ public partial class StatusView : UserControl
     /// ответ держится до нового, чтобы строки не мигали на каждом тике. Замер — раз в
     /// <see cref="PingEvery"/> и при смене сервера.
     /// </remarks>
-    private async Task ReadExitAsync(AppSettings settings, bool tunnel)
+    private async Task ReadExitAsync(AppSettings settings, bool tunnel, CancellationToken cancellationToken)
     {
+        _tunnelUp = tunnel;
         if (!tunnel)
         {
+            _exitEpoch++;
             _exit = null;
             _pingMs = null;
             _exitInfo = null;
@@ -648,28 +691,43 @@ public partial class StatusView : UserControl
 
         try
         {
+            int epoch = _exitEpoch;
+            int revision = VpnConnection.Shared.Revision;
             string? previous = _exit;
             bool measure = DateTimeOffset.Now - _pingAt >= PingEvery;
 
             var (server, ping, info) = await Task.Run(async () =>
             {
-                var (tag, _) = await TunnelStatus.CurrentExitAsync(CancellationToken.None);
+                var (tag, _) = await VpnConnection.Shared.ReadAsync(cancellationToken);
                 double? ms = null;
 
                 if (tag is not null && !IsGroup(tag) && (measure || tag != previous))
                 {
-                    using var api = new ClashApi();
-                    ms = (await api.MeasureAsync(tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(3), CancellationToken.None))?.TotalMilliseconds;
+                    if (settings.PingThroughVpn)
+                    {
+                        using var api = new ClashApi();
+                        ms = (await api.MeasureAsync(tag, Ping.UrlOf(settings), TimeSpan.FromSeconds(3), cancellationToken))?.TotalMilliseconds;
+                    }
+                    else
+                    {
+                        ms = DirectPingCache.Load().Find(tag, TimeSpan.FromMinutes(10))?.LatencyMs;
+                    }
                 }
 
                 return (tag, ms, tag is null || IsGroup(tag) ? null : Describe(settings, tag));
-            });
+            }, cancellationToken);
 
             // Раздел могли закрыть, пока шёл запрос, — писать в него уже нельзя.
-            if (!IsLoaded)
+            if (!IsLoaded || epoch != _exitEpoch || revision != VpnConnection.Shared.Revision)
                 return;
 
-            if (server is not null)
+            if (server is null)
+            {
+                _exit = null;
+                _exitInfo = null;
+                _pingMs = null;
+            }
+            else
             {
                 _exit = server;
                 _exitInfo = info;
@@ -683,9 +741,16 @@ public partial class StatusView : UserControl
 
             ShowExit(settings);
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+        }
         catch (Exception)
         {
-            // Фоновое чтение: не вышло — прежние строки остаются до следующего тика.
+            if (!IsLoaded) return;
+            _exit = null;
+            _exitInfo = null;
+            _pingMs = null;
+            ShowExit(settings);
         }
         finally
         {
@@ -711,7 +776,10 @@ public partial class StatusView : UserControl
 
         _eventsSeen = seen;
 
-        var rows = RecentEvents.Read(5, App.Advanced);
+        // Карточка «Последние события» предназначена для обычного пользователя.
+        // Технические строки остаются во вкладке «Диагностика» и не зависят от
+        // переключателя продвинутого режима.
+        var rows = RecentEvents.Read(5, advanced: false);
         Events.ItemsSource = rows;
         EventsEmpty.Visibility = rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -723,8 +791,8 @@ public partial class StatusView : UserControl
 
         VpnFrom.Text = bypass ? "серверы не отвечают" : _exitInfo?.From ?? (settings.WarpEnabled ? "WARP" : "—");
         VpnType.Text = _exitInfo?.Type ?? "—";
-        // «Выход» — настоящий адрес сервера: имя уже в «Сервере», подписка — в «Откуда» (владелец 09.12).
-        VpnExit.Text = bypass ? "мимо VPN" : _exitInfo?.Address ?? (_exit is { } live && !IsGroup(live) ? TunnelStatus.NameOf(live) : "—");
+        VpnExit.Text = _tunnelUp ? VpnConnection.Display(_exit, VpnConnection.Shared.Changing) : "Отключён";
+        VpnExit.ToolTip = _exitInfo?.Address;
         VpnExit.SetResourceReference(TextBlock.ForegroundProperty, bypass ? "Warn" : "Text");
         VpnPing.Text = _pingMs is { } ms ? $"{ms:0} мс" : "—";
 
@@ -751,37 +819,71 @@ public partial class StatusView : UserControl
     /// <summary>Имена подписок — для <see cref="ShortName"/>; не прочиталось — без них.</summary>
     private static IReadOnlyList<string> SubscriptionNames()
     {
-        try
+        DateTime written;
+
+        try { written = File.GetLastWriteTimeUtc(SubscriptionBook.DefaultPath); }
+        catch (Exception) { written = default; }
+
+        lock (SubscriptionNamesGate)
         {
-            return [.. SubscriptionBook.Load().Entries.Select(e => e.Name)];
-        }
-        catch (Exception)
-        {
-            return [];
+            if (_subscriptionNamesLoaded && _subscriptionNamesWritten == written)
+                return _subscriptionNamesCache;
+
+            if (Interlocked.Exchange(ref _subscriptionNamesLoading, 1) == 0)
+                _ = Task.Run(() => LoadSubscriptionNames(written));
+
+            return _subscriptionNamesCache;
         }
     }
 
-    /// <summary>Настоящий адрес сервера: тот, что стоит в конфиге движка, а имя — разрешённое.</summary>
+    private static readonly object SubscriptionNamesGate = new();
+    private static IReadOnlyList<string> _subscriptionNamesCache = [];
+    private static DateTime _subscriptionNamesWritten;
+    private static bool _subscriptionNamesLoaded;
+    private static int _subscriptionNamesLoading;
+
+    private static void LoadSubscriptionNames(DateTime written)
+    {
+        IReadOnlyList<string> names;
+
+        try
+        {
+            names = [.. SubscriptionBook.Load().Entries.Select(e => e.Name)];
+        }
+        catch (Exception)
+        {
+            names = [];
+        }
+
+        lock (SubscriptionNamesGate)
+        {
+            _subscriptionNamesCache = names;
+            _subscriptionNamesWritten = written;
+            _subscriptionNamesLoaded = true;
+            Volatile.Write(ref _subscriptionNamesLoading, 0);
+        }
+    }
+
+    /// <summary>Адрес из конфигурации без повторного DNS-запроса, который может вернуть адрес туннеля.</summary>
     private static string? AddressOf(AppSettings settings, string tag)
     {
         try
         {
-            using var config = System.Text.Json.JsonDocument.Parse(File.ReadAllText(settings.ProxyConfigPath));
+            using var stream = File.OpenRead(settings.ProxyConfigPath);
+            using var config = System.Text.Json.JsonDocument.Parse(stream);
 
             foreach (var outbound in config.RootElement.GetProperty("outbounds").EnumerateArray())
             {
                 if (outbound.TryGetProperty("tag", out var t) && t.GetString() == tag
                     && outbound.TryGetProperty("server", out var server) && server.GetString() is { Length: > 0 } host)
                 {
-                    return System.Net.IPAddress.TryParse(host, out _)
-                        ? host
-                        : System.Net.Dns.GetHostAddresses(host).FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.ToString() ?? host;
+                    return host;
                 }
             }
         }
         catch (Exception)
         {
-            // Нет конфига или имя не разрешилось — «—», а не выдуманное.
+            // Нет конфигурации — пропускаем адрес в подсказке.
         }
 
         return null;
@@ -808,7 +910,28 @@ public partial class StatusView : UserControl
         return null;
     }
 
-    private static (string From, string Type, string? Address)? Describe(AppSettings settings, string tag)
+    private static readonly object MetadataLock = new();
+    private static (string Tag, string Path, DateTime Config, DateTime Book, long Until,
+        (string From, string Type, string? Address) Info)? _metadata;
+
+    internal static (string From, string Type, string? Address)? Describe(AppSettings settings, string tag)
+    {
+        // Один снимок, без хранения паролей, подписок и полного дерева конфигурации.
+        var path = Path.GetFullPath(settings.ProxyConfigPath);
+        var config = File.GetLastWriteTimeUtc(path);
+        var book = File.GetLastWriteTimeUtc(SubscriptionBook.DefaultPath);
+        lock (MetadataLock)
+        {
+            if (_metadata is { } m && m.Tag == tag && m.Path == path && m.Config == config
+                && m.Book == book && Environment.TickCount64 < m.Until) return m.Info;
+        }
+        var result = DescribeUncached(settings, tag);
+        if (result is { } info)
+            lock (MetadataLock) _metadata = (tag, path, config, book, Environment.TickCount64 + 30000, info);
+        return result;
+    }
+
+    private static (string From, string Type, string? Address)? DescribeUncached(AppSettings settings, string tag)
     {
         try
         {
@@ -1168,11 +1291,12 @@ public partial class StatusView : UserControl
         {
             var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-            if (settings.PreferredServer == tag)
+            if (VpnConnection.Shared.Changing || settings.PreferredServer == tag && _exit == tag)
                 return;
 
             (settings with { PreferredServer = tag }).Save(AppSettings.DefaultPath);
             ServerDrop.Content = ShortName(tag, SubscriptionNames());
+            if (EngineControl.IsRunning) VpnExit.Text = "Переключение…";
 
             // Движки идут — сервер меняется без перезапуска; нет — применится при запуске.
             if (EngineControl.IsRunning && !await EngineControl.SwitchExitAsync(tag))

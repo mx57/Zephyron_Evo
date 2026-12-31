@@ -252,6 +252,31 @@ public sealed class SubscriptionPoolTests
         }
     }
 
+    [Fact]
+    public async Task A_failed_panel_read_is_reused_during_rapid_reloads()
+    {
+        var folder = Path.Combine(Path.GetTempPath(), "zy-pool-" + Guid.NewGuid().ToString("N"));
+
+        try
+        {
+            const string url = "http://127.0.0.1:1/sub";
+            SubscriptionPool.SaveReserve(folder, url, "trojan://secret@a.example:443#Старый\n",
+                new SubscriptionInfo { Servers = [] });
+            File.SetLastWriteTimeUtc(Directory.GetFiles(folder, "*.txt").Single(), DateTime.UtcNow.AddHours(-1));
+
+            var first = await SubscriptionPool.ReadOneAsync(url, force: false, CancellationToken.None, folder);
+            var second = await SubscriptionPool.ReadOneAsync(url, force: false, CancellationToken.None, folder);
+
+            Assert.Equal(SubscriptionReadSource.Reserve, first.Source);
+            Assert.Equal(first, second);
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+        }
+    }
+
     /// <summary>
     /// Остаток трафика — из запаса, без панели: он нужен предупреждению
     /// перед замером скорости (30.09), и ходить ради него в сеть незачем.
@@ -326,9 +351,9 @@ public sealed class SubscriptionPoolTests
         }
     }
 
-    /// <summary>Запас старше недели — панель ждут, как прежде (до недели запуск идёт из запаса, 18.11).</summary>
+    /// <summary>Даже старый запас не задерживает запуск: панель обновляется после подъёма движков.</summary>
     [Fact]
-    public async Task An_old_reserve_still_waits_for_the_panel()
+    public async Task An_old_reserve_is_deferred_so_start_does_not_wait_for_the_panel()
     {
         var folder = Path.Combine(Path.GetTempPath(), "zy-pool-" + Guid.NewGuid().ToString("N"));
 
@@ -340,8 +365,8 @@ public sealed class SubscriptionPoolTests
 
             var part = Assert.Single((await SubscriptionPool.BuildAsync([dead], CancellationToken.None, folder, deferPanels: true)).Parts);
 
-            Assert.False(part.Deferred);
-            Assert.True(part.FromReserve);
+            Assert.True(part.Deferred);
+            Assert.False(part.FromReserve);
         }
         finally
         {

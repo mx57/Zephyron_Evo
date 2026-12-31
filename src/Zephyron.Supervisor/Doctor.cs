@@ -548,9 +548,10 @@ public static class Doctor
 
             lines.Add(conflicts.Count == 0
                 ? Ok("Правила друг друга не перекрывают.")
-                : Warn($"Правил, перекрытых другими: {conflicts.Count}. Побеждает то, "
-                    + $"до которого очередь доходит раньше; например {conflicts[0].Loser.Value} "
-                    + $"перекрыто {conflicts[0].Winner.Value}."));
+                : Warn(DescribeRuleConflicts(conflicts)));
+
+            if (conflicts.Count > 0 && !engine.RuleSet.Rules.SequenceEqual(RouteConflicts.RecommendedOrder(engine.RuleSet)))
+                lines.Add(Warn("Есть безопасный порядок правил, который оставляет узкие маршруты рабочими."));
         }
         catch (Exception ex)
         {
@@ -576,12 +577,29 @@ public static class Doctor
         return lines;
     }
 
+    /// <summary>Объясняет пересечение маршрутов человеческим языком.</summary>
+    internal static string DescribeRuleConflicts(IReadOnlyList<RouteConflict> conflicts)
+    {
+        if (conflicts.Count == 0)
+            return "Правила друг друга не перекрывают.";
+
+        var first = conflicts[0];
+        var scope = first.Entirely ? "целиком" : $"частично ({first.Names} имён)";
+        return $"Найдены пересечения маршрутов: {conflicts.Count}. "
+            + $"Раньше срабатывает правило «{first.Winner.Value}» — оно перекрывает "
+            + $"{scope} правило «{first.Loser.Value}» ({first.Difference}), "
+            + $"например имя {first.Example}.";
+    }
+
     private static IReadOnlyList<DoctorCheck> Proxy(AppSettings settings)
     {
         var lines = new List<DoctorCheck>();
 
         if (!settings.NeedsProxy)
         {
+            if (WarpModeMismatch(settings) is { } mismatch)
+                lines.Add(mismatch);
+
             lines.Add(Ok($"Режим «{settings.DescribeMode()}»: туннель не нужен."));
             return lines;
         }
@@ -609,6 +627,13 @@ public static class Doctor
 
         return lines;
     }
+
+    /// <summary>WARP включён в настройках, но выбран режим без туннеля.</summary>
+    internal static DoctorCheck? WarpModeMismatch(AppSettings settings) =>
+        settings.WarpEnabled && !settings.NeedsProxy
+            ? Warn("WARP включён в настройках, но выбран режим без туннеля — сейчас WARP не используется. "
+                + "Включите «Туннель» в режиме работы, если нужен выход через WARP.")
+            : null;
 
     private static IReadOnlyList<DoctorCheck> Names(AppSettings settings)
     {
@@ -722,7 +747,7 @@ public static class Doctor
         IEnumerable<(string Name, string Description, IReadOnlyList<System.Net.IPAddress> Dns)> adapters)
     {
         // Свой туннель в счёт не идёт: его DNS — наш же.
-        var first = adapters.FirstOrDefault(a => a.Dns.Any(d => !System.Net.IPAddress.IsLoopback(d))
+        var first = adapters.FirstOrDefault(a => a.Dns.Any(d => !Zephyron.Proxy.HostsFile.IsBlocking(d))
             && !new[] { "sing-tun", "wintun", "zephyron" }.Any(m => a.Description.Contains(m, StringComparison.OrdinalIgnoreCase)));
 
         if (first.Name is null
@@ -754,15 +779,35 @@ public static class Doctor
             + (better ?? "резолвер, который на вкладке DNS отмечен чистым") + ".")];
     }
 
-    /// <summary>≥10 ответов 503 от общих доменов Cloudflare за 10 минут — они перегружены.</summary>
+    /// <summary>≥10 ответов 503 за 10 минут — домены Cloudflare перегружены; ≥15 отказов — мосты не отвечают.</summary>
     private static IReadOnlyList<DoctorCheck> TelegramOverload()
     {
-        int n = TgWsProxyHealth.RecentCf503(TimeSpan.FromMinutes(10));
+        int overloaded = TgWsProxyHealth.RecentCf503(TimeSpan.FromMinutes(10));
+        int exhausted = TgWsProxyHealth.RecentAllConfigured(TimeSpan.FromMinutes(10));
 
-        return n < 10
-            ? []
-            : [Warn($"Общие домены Cloudflare перегружены: {n} ответов 503 за 10 минут. "
+        if (exhausted >= 2)
+        {
+            return [Warn($"Прокси Telegram исчерпал все мосты Cloudflare: {exhausted} раз за 10 минут. "
+                + "Нажмите «Подобрать мосты» на вкладке TG Proxy. Если это повторяется, задайте свой рабочий мост.",
+                "Открыть TG Proxy", OpenTgProxyPage)];
+        }
+
+        if (overloaded >= 10)
+        {
+            return [Warn($"Общие домены Cloudflare перегружены: {overloaded} ответов 503 за 10 минут. "
                 + "Telegram может подвисать — поднимите собственный воркер Cloudflare на вкладке «TG Proxy».",
+                "Открыть TG Proxy", OpenTgProxyPage)];
+        }
+
+        // Отчёт 30.12: прокси жив и «Healthy», а мосты не отвечают вовсе — таймауты и
+        // недоступные адреса. Пятьсот три тут ни при чём, и «Диагностика» молчала.
+        int dead = TgWsProxyHealth.RecentBridgeFailures(TimeSpan.FromMinutes(10));
+
+        return dead < 15
+            ? []
+            : [Warn($"Мосты Telegram не отвечают: {dead} отказов за 10 минут (таймауты и недоступные домены). "
+                + "Нажмите «Подобрать мосты» на вкладке «TG Proxy»: прокси держит список, снятый до сбоя, "
+                + "и до перезапуска ищет в нём же.",
                 "Открыть TG Proxy", OpenTgProxyPage)];
     }
 
@@ -812,8 +857,12 @@ public static class Doctor
         try
         {
             var issues = BrowserSetup.Scan();
+            int found = BrowserSetup.Found();
 
-            if (issues.Count == 0)
+            if (found == 0)
+                lines.Add(Ok("Браузеров не нашли — проверять нечего: ни Chrome, ни Edge, ни Яндекс Браузера, ни Opera, ни Firefox у этого пользователя нет. "
+                    + "Если браузер всё же есть, он установлен переносным или другим каналом (Beta, Dev), и настройки его не читаются."));
+            else if (issues.Count == 0)
                 lines.Add(Ok("Браузеры настроены так, что обходу ничего не мешает: свой DNS и QUIC выключены, TLS 1.3 включён."));
 
             // Одна кнопка на все строки: правка идёт по всем закрытым браузерам разом.
@@ -889,6 +938,14 @@ public static class Doctor
     {
         try
         {
+            // Во время передачи надзора старый процесс уже остановлен, а новый
+            // ещё не успел записать все службы в снимок. В это короткое окно
+            // сравнение PID даёт ложную красную диагностику, хотя запуск идёт
+            // штатно. После стабилизации проверка снова строгая.
+            bool settling = state is { } snapshot
+                && snapshot.IsSupervisorAlive()
+                && snapshot.UpdatedAt >= DateTimeOffset.Now.AddSeconds(-15);
+
             var ours = state?.Services
                 .Select(s => s.ProcessId)
                 .Where(id => id is not null)
@@ -900,6 +957,9 @@ public static class Doctor
                 .Where(p => !ours.Contains(p.Id))
                 .Select(p => $"{p.ProcessName} (PID {p.Id})")
                 .ToList();
+
+            if (settling && strays.Count > 0)
+                return [Warn("Движки запускаются — проверка владельцев процессов завершится через несколько секунд.")];
 
             if (strays.Count == 0)
             {

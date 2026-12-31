@@ -441,9 +441,32 @@ public static class UpdateInstaller
         bool giveUpIfSlow,
         CancellationToken cancellationToken)
     {
+        try
+        {
+            return await DownloadCoreAsync(release, destination, progress, proxy, giveUpIfSlow, cancellationToken);
+        }
+        catch (HttpRequestException) when (!cancellationToken.IsCancellationRequested
+            && !string.IsNullOrWhiteSpace(release.ArchiveMirrorUrl)
+            && !string.Equals(release.ArchiveMirrorUrl, release.ArchiveUrl, StringComparison.OrdinalIgnoreCase))
+        {
+            // API-ссылка ведёт на тот же asset и сохраняет обязательную проверку SHA-256.
+            return await DownloadCoreAsync(release with { ArchiveUrl = release.ArchiveMirrorUrl! },
+                destination, progress, proxy, giveUpIfSlow: false, cancellationToken);
+        }
+    }
+
+    private static async Task<bool> DownloadCoreAsync(
+        ReleaseInfo release,
+        string destination,
+        IProgress<double>? progress,
+        System.Net.IWebProxy? proxy,
+        bool giveUpIfSlow,
+        CancellationToken cancellationToken)
+    {
         using var handler = proxy is null ? new HttpClientHandler() : new HttpClientHandler { Proxy = proxy, UseProxy = true };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(10) };
         http.DefaultRequestHeaders.Add("User-Agent", "Zephyron");
+        http.DefaultRequestHeaders.Add("Accept", "application/octet-stream");
 
         // Сторож скорости — таймером, а не в цикле чтения: на заморозке
         // чтение не возвращается вовсе, и судить в цикле было бы некому.
@@ -471,6 +494,33 @@ public static class UpdateInstaller
 
         try
         {
+            slow.CancelAfter(TimeSpan.FromMinutes(10));
+            void Received(int bytes)
+            {
+                lock (done)
+                {
+                    long count = Interlocked.Add(ref done.Bytes, bytes);
+                    progress?.Report((double)count / release.ArchiveSize);
+                }
+            }
+
+            if (release.ArchiveSize >= 8 * 1024 * 1024 && release.ArchiveSha256 is { Length: 64 })
+            {
+                try
+                {
+                    if (await ArchiveTransfer.TryRangesAsync(http, release.ArchiveUrl, destination,
+                        release.ArchiveSize, Received, slow.Token))
+                        return true;
+                }
+                catch (HttpRequestException) when (!slow.IsCancellationRequested)
+                {
+                    // Промежуточный сервер может не принимать запросы частей.
+                }
+                slow.Token.ThrowIfCancellationRequested();
+                Interlocked.Exchange(ref done.Bytes, 0);
+                progress?.Report(0);
+            }
+
             using var response = await http.GetAsync(
                 release.ArchiveUrl,
                 HttpCompletionOption.ResponseHeadersRead,
@@ -506,6 +556,10 @@ public static class UpdateInstaller
         {
             return false;
         }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException("Время загрузки обновления истекло.", ex);
+        }
     }
 
     /// <summary>
@@ -540,7 +594,8 @@ public static class UpdateInstaller
     /// </param>
     public static string WriteApplyScript(UpdatePlan plan, string installedAt, string? relaunch = null)
     {
-        var script = Path.Combine(Path.GetFullPath(StagingDirectory), "apply.cmd");
+        var directory = Directory.CreateDirectory(StagingDirectory);
+        var script = Path.Combine(directory.FullName, $"apply-{Guid.NewGuid():N}.cmd");
 
         // Имя берётся у себя, а не зашито в код. Здесь стояло zephyron.exe,
         // и после перехода на окно обновление возвращало бы человека к файлу,

@@ -23,6 +23,24 @@ public sealed class LogTidyTests
         Assert.Equal(2, hidden);
     }
 
+    [Fact]
+    public void StackTraceContinuationIsHiddenFromJournal()
+    {
+        var (lines, hidden) = LogView.Tidy(
+        [
+            "12.12 16:57:22 System.IO.FileNotFoundException: файл не найден",
+            "   at System.Windows.Controls.ToolTip.OnOpened(Object sender, RoutedEventArgs e)",
+            "   at System.Windows.Threading.Dispatcher.PushFrameImpl(DispatcherFrame frame)",
+            "--- End of stack trace from previous location ---",
+            "12.12 16:57:23 INFO окно: журнал открыт",
+        ]);
+
+        Assert.Equal(2, lines.Count);
+        Assert.Contains("FileNotFoundException", lines[0]);
+        Assert.Equal("12.12 16:57:23 INFO окно: журнал открыт", lines[1]);
+        Assert.Equal(3, hidden);
+    }
+
     [Theory]
     [InlineData("+0300 2026-12-02 00:09:00 ERROR connection: x", "02.12 00:09:00 ERROR connection: x")]
     [InlineData("2026-12-01 22:47:58 tg-ws-proxy: запуск", "01.12 22:47:58 tg-ws-proxy: запуск")]
@@ -46,6 +64,17 @@ public sealed class LogTidyTests
     [InlineData("автозапуск: движки подняты с попытки 1", "Автозапуск: движки подняты с попытки 1")]
     public void EventsReadAsPeopleSpeak(string line, string expected) =>
         Assert.Equal(expected, RecentEvents.Human(line));
+
+    [Fact]
+    public void Hosts_events_use_user_facing_words()
+    {
+        Assert.Equal("Файл hosts: сайт не открылся по закреплённому адресу — адрес не отвечает",
+            RecentEvents.Human("пин: не открывается через пин — адрес не отвечает"));
+    }
+
+    [Fact]
+    public void Legacy_profile_timings_are_not_everyday_events() =>
+        Assert.False(RecentEvents.Everyday("Профиль: Обзор: Show end, 683 мс"));
 
     [Theory]
     [InlineData("2026-12-02", "14:05:01", "14:05")]

@@ -1735,7 +1735,28 @@ public static class BlockCheck
     /// Рукопожатия не нужно: ответ на неизвестную версию приходит до всякой
     /// криптографии, а провайдер, режущий QUIC, режет и его.
     /// </remarks>
-    internal static async Task<bool> QuicAnswersAsync(IPAddress address, CancellationToken cancellationToken)
+    internal static Task<bool> QuicAnswersAsync(IPAddress address, CancellationToken cancellationToken) =>
+        CheckQuicEndpointAsync(new IPEndPoint(address, 443), cancellationToken);
+
+    internal static bool MatchesNegotiation(ReadOnlySpan<byte> reply, ReadOnlySpan<byte> request)
+    {
+        // В ответе идентификаторы меняются местами. Затем идёт непустой список версий.
+        if (request.Length < 23 || reply.Length < 27 || (reply.Length - 23) % 4 != 0
+            || (reply[0] & 0x80) == 0 || System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(reply[1..5]) != 0
+            || !reply[5..14].SequenceEqual(request[14..23])
+            || !reply[14..23].SequenceEqual(request[5..14]))
+            return false;
+
+        for (int i = 23; i < reply.Length; i += 4)
+        {
+            var version = reply.Slice(i, 4);
+            if (version.SequenceEqual(request[1..5]) || System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(version) == 0)
+                return false;
+        }
+        return true;
+    }
+
+    internal static async Task<bool> CheckQuicEndpointAsync(IPEndPoint endpoint, CancellationToken cancellationToken)
     {
         // Длинный заголовок, версия 0x?a?a?a?a — зарезервирована под проверку согласования.
         var packet = new byte[1200];
@@ -1746,19 +1767,24 @@ public static class BlockCheck
         packet[14] = 8;
         System.Security.Cryptography.RandomNumberGenerator.Fill(packet.AsSpan(15, 8));
 
-        using var udp = new UdpClient(AddressFamily.InterNetwork);
+        using var udp = new UdpClient(endpoint.AddressFamily);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(Timeout);
 
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            udp.Connect(endpoint);
             for (int attempt = 0; attempt < 2; attempt++)
-                await udp.SendAsync(packet, new IPEndPoint(address, 443), timeout.Token);
+                await udp.SendAsync(packet.AsMemory(), timeout.Token);
 
-            var reply = await udp.ReceiveAsync(timeout.Token);
-
-            // Согласование версий: длинный заголовок и версия 0.
-            return reply.Buffer is [_, 0, 0, 0, 0, ..] && (reply.Buffer[0] & 0x80) != 0;
+            while (true)
+            {
+                timeout.Token.ThrowIfCancellationRequested();
+                var reply = await udp.ReceiveAsync(timeout.Token);
+                if (MatchesNegotiation(reply.Buffer, packet))
+                    return true;
+            }
         }
         catch (Exception ex) when (ex is OperationCanceledException or SocketException)
         {
@@ -1860,7 +1886,14 @@ public static class BlockCheck
         "проверка безопасности", "проверка браузера", "вы не робот", "я не робот",
     ];
 
-    internal static bool IsHome(IPAddress address) => address.GetAddressBytes() is [10, ..] or [192, 168, ..] or [172, >= 16 and <= 31, ..];
+    internal static bool IsHome(IPAddress address)
+    {
+        if (address.IsIPv4MappedToIPv6)
+            address = address.MapToIPv4();
+
+        return address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            && address.GetAddressBytes() is [10, ..] or [192, 168, ..] or [172, >= 16 and <= 31, ..];
+    }
 
     private static ProbeOutcome Failed(string? detail) => new()
     {
@@ -2404,7 +2437,7 @@ public static class BlockCheck
 
             await ssl.WriteAsync(request, cancellationToken);
 
-            var buffer = new byte[16 * 1024];
+            var buffer = new byte[HttpPrefix.Limit];
             int? status = null;
             long? promised = null;
             bool challenged = false;
@@ -2437,7 +2470,14 @@ public static class BlockCheck
 
                 try
                 {
-                    read = await ssl.ReadAsync(buffer, silence.Token);
+                    if (total == 0)
+                    {
+                        (read, header) = await HttpPrefix.ReadAsync(ssl, buffer, silence.Token);
+                        if (header == 0)
+                            return Failed("Неполные заголовки HTTP");
+                    }
+                    else
+                        read = await ssl.ReadAsync(buffer.AsMemory(0, 16384), silence.Token);
                 }
                 catch (Exception ex) when (KeyUpdateGlitch(ex, total))
                 {
@@ -2473,11 +2513,11 @@ public static class BlockCheck
                 // Код ответа и обещанный объём берутся из первой порции:
                 // заголовки приходят первыми, и дочитывать ради них
                 // страницу незачем.
-                if (status is null)
+                if (total == 0)
                 {
-                    status = ParseStatus(buffer, read);
+                    status = ParseStatus(buffer, header);
                     promised = ParseContentLength(buffer, read);
-                    header = HeaderLength(buffer, read);
+                    if (status is null) return Failed("Неизвестный ответ HTTP");
                     challenged = IsBotChallenge(buffer, read);
 
                     // Отказ по стране бывает и переадресацией: claude.ai по
@@ -2501,7 +2541,7 @@ public static class BlockCheck
 
                 if (kept is not null)
                 {
-                    if (total <= Signatures.FreezeTo)
+                    if (total <= Math.Max(Signatures.FreezeTo, header))
                         kept.Write(buffer, 0, read);
                     else
                         kept = null;

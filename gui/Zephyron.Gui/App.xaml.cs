@@ -222,8 +222,14 @@ public partial class App : Application
         // в том числе в трее после автозапуска.
         EngineControl.SyncTelegramProxy();
 
+        _ = Task.Run(() => Autostart.Check(repair: true));
         _tray = new TrayIcon();
-        UiStallWatch.Start(Dispatcher);
+
+        // Регистрируем второй запуск сразу после создания трея. Раньше это
+        // происходило после всех наблюдателей и подготовки маршрутов, поэтому
+        // автозапуск мог держать мьютекс, а ручной запуск уже завершался,
+        // не успев показать окно.
+        SingleInstance.OnShowRequested(TrayIcon.Show);
 
         // Правый щелчок по тексту — «Копировать», во всех вкладках сразу.
         TextCopy.Register();
@@ -246,8 +252,6 @@ public partial class App : Application
         // наблюдение (13.10). С 19.10 оно идёт, пока программа запущена,
         // а не с запуска окна до выхода (AutoFillWatch).
         AutoFillWatch.Start(Dispatcher);
-
-        SingleInstance.OnShowRequested(TrayIcon.Show);
 
         // Выход по просьбе --quit — тем же путём, что пункт меню трея:
         // признак Exiting, иначе крестик окна отменил бы закрытие.
@@ -303,7 +307,9 @@ public partial class App : Application
             _ = StartOnLogonAsync();
         }
 
-        new MainWindow().Show();
+        // Тот же путь, что и у второго запуска. Если окно уже успело
+        // открыться по сигналу во время подготовки, повторно его не создаём.
+        TrayIcon.Show();
     }
 
 

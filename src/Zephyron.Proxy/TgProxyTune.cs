@@ -73,6 +73,20 @@ public static class TgProxyTune
         "https://cdn.jsdelivr.net/gh/Flowseal/tg-ws-proxy@main/.github/cfproxy-domains.txt",
     ];
 
+    /// <summary>
+    /// Минимальный запасной набор мостов, когда оба источника списка не разрешаются
+    /// или временно недоступны. Прокси содержит тот же резервный набор, поэтому
+    /// автоподбор должен проверять его, а не считать список пустым.
+    /// </summary>
+    internal static readonly string[] FallbackDomains =
+    [
+        "havegreatday.co.uk",
+        "pyatdesyatdva.co.uk",
+        "sadnews.co.uk",
+        "nothingthere.co.uk",
+        "stopblocking.co.uk",
+    ];
+
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(4);
 
     private static readonly SemaphoreSlim Gate = new(1, 1);
@@ -204,14 +218,26 @@ public static class TgProxyTune
 
             var bridges = await BridgesAsync(domains, null, cancellationToken);
 
-            // Ни один адрес из DNS не ответил — пробуем адреса Cloudflare сами: мосты
-            // отвечают на любом его адресе (замер 23.11), а системный DNS мог дать закрытый.
-            foreach (var edge in KnownEdges)
+            // Если DNS дал только часть списка, повторяем именно недостающие домены
+            // через два известных адреса Cloudflare. Раньше запасной путь включался
+            // только при нуле и терял рабочие мосты, когда DNS отвечал частично.
+            if (bridges.Count < Math.Max(1, domains.Count / 2))
             {
-                if (bridges.Count > 0)
-                    break;
+                var tried = new HashSet<string>(bridges.Select(b => b.Domain), StringComparer.Ordinal);
 
-                bridges = await BridgesAsync(domains, IPAddress.Parse(edge), cancellationToken);
+                foreach (var edge in KnownEdges.Take(2))
+                {
+                    var missing = domains.Where(d => !tried.Contains(d)).ToList();
+                    if (missing.Count == 0)
+                        break;
+
+                    var extra = await BridgesAsync(missing, IPAddress.Parse(edge), cancellationToken);
+                    bridges = Merge(bridges, extra);
+                    tried = bridges.Select(b => b.Domain).ToHashSet(StringComparer.Ordinal);
+
+                    if (bridges.Count >= domains.Count / 2)
+                        break;
+                }
             }
 
             var directMs = await direct;
@@ -229,6 +255,13 @@ public static class TgProxyTune
     /// pclead, havegreatday и fixtelega отвечают переходом на всех четырёх.
     /// </summary>
     internal static readonly string[] KnownEdges = ["104.16.0.1", "188.114.96.1", "104.18.0.1", "188.114.98.1"];
+
+    internal static List<TgBridge> Merge(IEnumerable<TgBridge> first, IEnumerable<TgBridge> second) =>
+        first.Concat(second)
+            .GroupBy(b => b.Domain, StringComparer.Ordinal)
+            .Select(g => g.OrderBy(b => b.Ms).First())
+            .OrderBy(b => b.Ms)
+            .ToList();
 
     /// <summary>Мосты, ответившие переходом, — быстрые первыми.</summary>
     /// <param name="edge"><c>null</c> — каждый адрес, что даёт DNS; иначе только этот адрес Cloudflare.</param>
@@ -303,7 +336,8 @@ public static class TgProxyTune
             }
         }
 
-        return Load()?.Bridges.Select(b => b.Domain).ToList() ?? [];
+        var saved = Load()?.Bridges.Select(b => b.Domain).Where(d => d.Contains('.')).ToList();
+        return saved is { Count: > 0 } ? saved : FallbackDomains;
     }
 
     /// <summary>Строки списка — в домены, без пустых, заметок и повторов.</summary>

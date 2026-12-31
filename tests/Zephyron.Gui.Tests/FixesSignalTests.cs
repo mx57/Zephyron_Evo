@@ -122,6 +122,70 @@ public sealed class FixesSignalTests
         }
     });
 
+    [Fact]
+    public void Power_button_shows_committed_state_while_starting() => Sta.Run(() =>
+    {
+        Motion.Use(new AppSettings { Animations = false, Effects = EffectsProfile.Lite });
+        var window = new MainWindow { ShowActivated = false };
+        var button = (System.Windows.Controls.Primitives.ToggleButton)window.FindName("PowerButton");
+        var busy = typeof(MainWindow).GetMethod("PowerBusy", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        window.ApplyTemplate();
+        button.ApplyTemplate();
+
+        try
+        {
+            busy.Invoke(window, ["Запускаю…"]);
+            button.IsChecked = true;
+
+            Assert.Equal("busy", button.Tag);
+            Assert.Equal("Запускаю…", button.Content);
+            Assert.True(button.IsChecked);
+            Assert.False(button.IsEnabled);
+            var specular = button.Template.FindName("Specular", button) as System.Windows.Controls.Border;
+            Assert.NotNull(specular);
+            Assert.True(specular!.HasAnimatedProperties);
+
+            busy.Invoke(window, [null]);
+            Assert.Null(button.Tag);
+            Assert.True(button.IsEnabled);
+            Assert.False(specular.HasAnimatedProperties);
+        }
+        finally
+        {
+            Close(window);
+            Motion.Use(new AppSettings());
+        }
+    });
+
+    [Fact]
+    public void AutoPick_write_summary_keeps_the_real_refusal_reason()
+    {
+        var text = AutoPickWindow.WriteOutcomeSummary(1,
+            ["часть выключена в «Маршрутах» — не трогаю", "перекрыто правилом config/lists/youtube.txt"]);
+
+        Assert.Contains("не записано 2", text);
+        Assert.Contains("часть выключена", text);
+        Assert.Contains("перекрыто правилом", text);
+        Assert.DoesNotContain("перекрыты другими правилами", text);
+    }
+
+    [Fact]
+    public void Preset_survey_can_be_limited_to_YouTube()
+    {
+        var targets = new[]
+        {
+            new PickTarget("YouTube", "www.youtube.com"),
+            new PickTarget("YouTube", "rr1---sn-video.googlevideo.com", "видеопоток YouTube"),
+            new PickTarget("Discord", "discord.com"),
+        };
+
+        var only = PresetSurveyWindow.FilterYouTubeOnly(targets, onlyYouTube: true);
+
+        Assert.Equal(2, only.Count);
+        Assert.All(only, target => Assert.Equal("YouTube", target.Group));
+        Assert.Equal(3, PresetSurveyWindow.FilterYouTubeOnly(targets, onlyYouTube: false).Count);
+    }
+
     // 2б: уход «Главной» снимает навязанный режим, хотя в Unloaded окна у неё уже нет.
     [Fact]
     public void Leaving_home_releases_the_forced_mode() => Sta.Run(() =>

@@ -25,6 +25,13 @@ public sealed class TgProxyTuneTests
     }
 
     [Fact]
+    public void Fallback_bridge_list_is_nonempty_when_sources_are_unavailable()
+    {
+        Assert.NotEmpty(TgProxyTune.FallbackDomains);
+        Assert.All(TgProxyTune.FallbackDomains, domain => Assert.Contains('.', domain));
+    }
+
+    [Fact]
     public void Tuning_decides_direct_path_and_puts_live_domains_first()
     {
         var manual = new TgWsProxyRoutes(DirectMain: false, DirectOther: true, Worker: "w.workers.dev");
@@ -72,6 +79,17 @@ public sealed class TgProxyTuneTests
         var arguments = TgWsProxy.Arguments(1443, TgProxyTune.Apply(new TgWsProxyRoutes(), tuning)).ToList();
 
         Assert.Equal("172.67.1.1,104.21.2.2", arguments[arguments.IndexOf("--cf-ip") + 1]);
+    }
+
+    [Fact]
+    public void Partial_dns_result_is_merged_with_edge_retry_without_duplicates()
+    {
+        var merged = TgProxyTune.Merge(
+            [new TgBridge("a.co.uk", 240), new TgBridge("b.co.uk", 200)],
+            [new TgBridge("b.co.uk", 180), new TgBridge("c.co.uk", 210)]);
+
+        Assert.Equal(["b.co.uk", "c.co.uk", "a.co.uk"], merged.Select(b => b.Domain));
+        Assert.Equal(180, merged[0].Ms);
     }
 
     [Fact]

@@ -1,4 +1,5 @@
 using Zephyron.Core.Rules;
+using Zephyron.Supervisor;
 using Zephyron.Zapret;
 using Xunit;
 
@@ -36,6 +37,30 @@ public sealed class RouteConflictTests : IDisposable
         return engine;
     }
 
+    [Theory]
+    [InlineData(RoutingMode.Proxy, "A", "B", true)]
+    [InlineData(RoutingMode.Proxy, null, "AUTO", false)]
+    [InlineData(RoutingMode.Desync, "recipe-1", "recipe-2", true)]
+    [InlineData(RoutingMode.Desync, "same", "SAME", false)]
+    [InlineData(RoutingMode.Direct, "A", "B", false)]
+    public void SameModeCanStillHideAnotherDestination(RoutingMode mode, string? a, string? b, bool different)
+    {
+        RoutingRule Domain(string host, string? destination) => new()
+        {
+            Match = MatchKind.Domain, Value = host, Mode = mode,
+            Server = destination, Recipe = destination,
+        };
+        var rules = new RuleSet
+        {
+            DefaultMode = RoutingMode.Direct,
+            Rules = [Domain("example.org", a), Domain("video.example.org", b)],
+        };
+        var conflicts = RouteConflicts.Find(rules);
+        Assert.Equal(different, conflicts.Count != 0);
+        if (different)
+            Assert.True(Assert.Single(conflicts).Entirely);
+    }
+
     [Fact]
     public void AListRuleShadowsTheDomainRulesItCovers()
     {
@@ -65,6 +90,30 @@ public sealed class RouteConflictTests : IDisposable
         Assert.All(conflicts, c => Assert.True(c.Entirely));
         Assert.Contains(conflicts, c => c.Loser.Value == "*.chatgpt.com");
         Assert.Contains(conflicts, c => c.Loser.Value == "*.openai.com");
+    }
+
+    [Fact]
+    public void Conflict_diagnostic_explains_the_winning_rule()
+    {
+        Write("chatgpt.txt", "chatgpt.com", "openai.com");
+        var engine = Load("""
+            rules:
+              - match: hostlist
+                value: "config/lists/chatgpt.txt"
+                mode: direct
+              - match: domain
+                value: "*.chatgpt.com"
+                mode: proxy
+            default:
+              mode: desync
+            """);
+
+        var message = Doctor.DescribeRuleConflicts(RouteConflicts.Find(engine.RuleSet));
+
+        Assert.Contains("Найдены пересечения маршрутов", message);
+        Assert.Contains("config/lists/chatgpt.txt", message);
+        Assert.Contains("целиком", message);
+        Assert.Contains("chatgpt.com", message);
     }
 
     [Fact]
@@ -109,6 +158,26 @@ public sealed class RouteConflictTests : IDisposable
         Assert.Equal("*.example.com", conflict.Winner.Value);
         Assert.Equal("cdn.example.com", conflict.Loser.Value);
         Assert.Equal("cdn.example.com", conflict.Example);
+    }
+
+    [Fact]
+    public void RecommendedOrder_moves_the_winner_before_the_loser()
+    {
+        var engine = Load("""
+            rules:
+              - match: domain
+                value: "*.example.com"
+                mode: proxy
+              - match: domain
+                value: "cdn.example.com"
+                mode: direct
+            default:
+              mode: desync
+            """);
+
+        var ordered = RouteConflicts.RecommendedOrder(engine.RuleSet);
+        Assert.Equal("cdn.example.com", ordered[0].Value);
+        Assert.Equal("*.example.com", ordered[1].Value);
     }
 
     [Fact]

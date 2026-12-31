@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using Zephyron.Core;
+using Zephyron.Core.Diagnostics;
 using Zephyron.Core.Rules;
 using Zephyron.Core.Services;
 using Zephyron.Supervisor;
@@ -90,6 +91,9 @@ public partial class PresetSurveyWindow : Window
     private (bool Ok, long Ms)? _ping;
     private string? _log;
 
+    /// <summary>Почему проверка не началась вовсе (адресов нет); переживает <see cref="ShowVerdict"/>.</summary>
+    private string? _blockNote;
+
     /// <summary>Пресет, который человек поставил из окна; <c>null</c> — не ставил.</summary>
     public string? Applied { get; private set; }
 
@@ -151,6 +155,16 @@ public partial class PresetSurveyWindow : Window
         Status.Text = Estimate();
     }
 
+    private void OnScopeChanged(object sender, RoutedEventArgs e)
+    {
+        bool onlyYouTube = YouTubeOnlyCheck.IsChecked == true;
+        MineCheck.IsEnabled = !onlyYouTube && _phase != Phase.Running;
+        if (onlyYouTube)
+            MineCheck.IsChecked = false;
+
+        Status.Text = Estimate();
+    }
+
     // ---------------------------------------------------------------- прогон
 
     private void OnRun(object sender, RoutedEventArgs e)
@@ -190,6 +204,7 @@ public partial class PresetSurveyWindow : Window
         _running.Clear();
         _best = null;
         _shown = null;
+        _blockNote = null;
         SetPhase(Phase.Running);
 
         var settings = AppSettings.Load(AppSettings.DefaultPath);
@@ -199,8 +214,9 @@ public partial class PresetSurveyWindow : Window
 
         try
         {
-            bool withMine = MineCheck.IsChecked == true;
-            var targets = await Task.Run(() => DesyncTargets(settings, paths.Root, withMine), token);
+            bool onlyYouTube = YouTubeOnlyCheck.IsChecked == true;
+            bool withMine = !onlyYouTube && MineCheck.IsChecked == true;
+            var targets = await Task.Run(() => DesyncTargets(settings, paths.Root, withMine, onlyYouTube), token);
             bool cut = CutCheck.IsChecked == true;
 
             // Имена — пока движки ещё работают: dnscrypt-proxy живёт только с ними.
@@ -214,6 +230,18 @@ public partial class PresetSurveyWindow : Window
             var addressed = targets
                 .Select(t => (Target: t, Address: _dns.FirstOrDefault(d => d.Host == t.Host) is { Address: { } a, Stub: false } ? a : (IPAddress?)null))
                 .ToList();
+
+            // Адресов нет вовсе — измерять нечего. Раньше подбор всё равно гасил движки
+            // и прогонял все 81 пресет впустую: отчёт 30.12 — 38 секунд и «0 %» у каждого.
+            if (addressed.All(a => a.Address is null))
+            {
+                _blockNote = $"Ни одно имя не разрешилось через {DnsName.Text}"
+                    + (_dnsNote is null ? string.Empty : $" ({_dnsNote})")
+                    + ". Проверять нечем: выберите другой DNS на вкладке «DNS» и повторите.";
+                Status.Text = "Адреса не нашлись — проверять нечем.";
+                SetPhase(Phase.Idle);
+                return;
+            }
 
             if (EnginesAlive())
             {
@@ -321,7 +349,7 @@ public partial class PresetSurveyWindow : Window
     /// Адреса подбора — только то, что у человека идёт десинком: идущее через VPN или напрямую
     /// пресет не касается (владелец 11.12).
     /// </summary>
-    private static IReadOnlyList<PickTarget> DesyncTargets(AppSettings settings, string root, bool withMine)
+    private static IReadOnlyList<PickTarget> DesyncTargets(AppSettings settings, string root, bool withMine, bool onlyYouTube)
     {
         var engine = RuleSetLoader.LoadFor(settings);
         bool Desync(string host) => ServiceRouting.ModeFor(host, engine) == RoutingMode.Desync;
@@ -343,8 +371,20 @@ public partial class PresetSurveyWindow : Window
         // (так и сказано в заметках к WS) — видео с WS проверяется только в плеере.
         bool ws = Zephyron.Zapret.YouTubeWs.Find(settings.YouTubeWs) is not null;
 
-        return PresetSurvey.Targets(mine, Desync).Where(t => !ws || t.Host != "redirector.googlevideo.com").ToList();
+        var targets = PresetSurvey.Targets(mine, Desync)
+            .Where(t => !ws || t.Host != "redirector.googlevideo.com")
+            .ToList();
+
+        // Процент должен отражать реальный видеопоток, а не ответ redirector,
+        // который может быть зелёным при зависшем видео.
+        return FilterYouTubeOnly(PresetSurvey.WithVideoNodes(targets, RecentNodes.FromDnsCache(), Desync), onlyYouTube);
     }
+
+    /// <summary>Сужает замер до YouTube, включая реальные узлы googlevideo.</summary>
+    internal static IReadOnlyList<PickTarget> FilterYouTubeOnly(IEnumerable<PickTarget> targets, bool onlyYouTube) =>
+        onlyYouTube
+            ? targets.Where(t => t.Group.Equals("YouTube", StringComparison.OrdinalIgnoreCase)).ToList()
+            : targets.ToList();
 
     private static string Remaining(TimeSpan spent, int done, int total)
     {
@@ -453,7 +493,8 @@ public partial class PresetSurveyWindow : Window
         RunButton.IsEnabled = true;
         RunButton.Content = running ? "Остановить" : phase == Phase.Done ? "Проверить снова" : "Начать проверку";
         RunButton.Style = (Style)FindResource(running || phase == Phase.Done ? "Ghost" : "Primary");
-        SetOurs.IsEnabled = SetAll.IsEnabled = CutCheck.IsEnabled = MineCheck.IsEnabled = !running;
+        SetOurs.IsEnabled = SetAll.IsEnabled = CutCheck.IsEnabled = YouTubeOnlyCheck.IsEnabled = !running;
+        MineCheck.IsEnabled = !running && YouTubeOnlyCheck.IsChecked != true;
 
         if (running)
         {
@@ -495,15 +536,22 @@ public partial class PresetSurveyWindow : Window
             double all = Math.Max(1, checks.Count);
             double share = result.Share;
 
+            // Ноль процентов при пустом списке проверок — это «нечего измерять», а не
+            // «не открылось ничто»: так и пишем, иначе карточка врёт (см. PickResult.Measured).
+            bool measured = result.Error is null && result.Measured;
+            var scoreBrush = result.Error is not null ? "Danger"
+                : !measured ? "Muted"
+                : share < 0.75 ? "Danger" : share < 0.95 ? "Warn" : "Success";
+
             return new PickCard
             {
                 Name = name,
                 Best = best,
                 Current = current,
-                Score = result.Error is not null ? "ошибка" : $"{share * 100:0} %",
-                ScoreBrush = Res(result.Error is not null || share < 0.75 ? "Danger" : share < 0.95 ? "Warn" : "Success"),
+                Score = result.Error is not null ? "ошибка" : measured ? $"{share * 100:0} %" : "—",
+                ScoreBrush = Res(scoreBrush),
                 Summary = PresetSurvey.Summary(result),
-                ScoreTip = result.Error is null
+                ScoreTip = measured
                     ? $"Открылось {result.Passed} проверок из {result.Counted}. TLS 1.3 и обрыв весят больше HTTP и TLS 1.2: ими ходят браузеры."
                     : null,
                 Edge = best ? Res("Success") : string.Equals(name, _shown, StringComparison.OrdinalIgnoreCase) ? Res("Accent") : null,
@@ -638,7 +686,13 @@ public partial class PresetSurveyWindow : Window
 
         if (_best is null || !scored.TryGetValue(_best, out var best))
         {
-            Verdict.Text = _results.Count == 0 ? string.Empty : "Ни один пресет не запустился — подробности у пресетов слева.";
+            // «Ни один пресет не запустился» — только про сбой запуска. Когда запускались
+            // все, а измерять было нечего (адресов нет), так писать нельзя.
+            Verdict.Text = _blockNote
+                ?? (_results.Count == 0 ? string.Empty
+                    : scored.Values.Any(r => r.Error is not null)
+                        ? "Ни один пресет не запустился — подробности у пресетов слева."
+                        : "Измерять было нечего: адреса не нашлись — проверьте DNS на вкладке «DNS» и повторите.");
             return;
         }
 

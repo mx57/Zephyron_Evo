@@ -32,6 +32,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from release_notes import select_section
+
 # Предел Bot API на одно сообщение, в символах.
 LIMIT = 4096
 
@@ -83,6 +85,7 @@ def item_text(block: str) -> str | None:
     обрывалось на полуслове (владелец, 25.10) — тогда первое предложение целиком.
     Абзац без жирного начала — пояснение, в пост не идёт.
     """
+    block = re.sub(r"^\s*[-*+]\s+", "", block)
     lead = re.match(r"\*\*(.+?)\*\*\s*(.*)", block, re.S)
 
     if not lead:
@@ -166,7 +169,8 @@ def compose(body: str, tag: str, url: str) -> str:
     список — по нажатию: пост короткий, и ничего не теряется. Ссылка на выпуск —
     кнопкой под постом (send), а не строкой в тексте.
     """
-    version = tag.lstrip("v")
+    version = tag.lstrip("vV")
+    body = select_section(body, tag)
     lists = convert(body)
 
     counts = []
@@ -203,9 +207,17 @@ def compose(body: str, tag: str, url: str) -> str:
     text = build(None)
     limit = max((len(items) for items in lists.values()), default=0)
 
-    while len(text) > LIMIT and limit > 1:
-        limit -= 1
-        text = build(limit)
+    if len(text) > LIMIT:
+        low, high = 0, limit
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(build(middle)) <= LIMIT:
+                low = middle
+            else:
+                high = middle - 1
+        text = build(low)
+        if len(text) > LIMIT:
+            sys.exit("Заголовок выпуска превышает лимит Telegram.")
 
     return text
 
@@ -257,7 +269,19 @@ def send(text: str, url: str) -> None:
         print("Отправлено в", chat)
 
 
+def check_release(release: dict) -> None:
+    if release.get("isDraft") is not False or release.get("isPrerelease") is not False:
+        sys.exit("Публикация разрешена только для стабильного выпуска.")
+    if not (release.get("tagName") and (release.get("body") or "").strip()):
+        sys.exit("Не хватает тега или описания выпуска.")
+
+
 def main() -> None:
+    if "--check-release" in sys.argv:
+        with open(sys.argv[sys.argv.index("--check-release") + 1], encoding="utf-8") as file:
+            check_release(json.load(file))
+        return
+
     body = os.environ.get("RELEASE_BODY", "")
     tag = os.environ.get("RELEASE_TAG", "")
     url = os.environ.get("RELEASE_URL") or f"https://github.com/NineUPFLOW/Zephyron/releases/tag/{tag}"

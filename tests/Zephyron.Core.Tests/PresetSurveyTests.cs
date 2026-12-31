@@ -8,6 +8,29 @@ namespace Zephyron.Core.Tests;
 public sealed class PresetSurveyTests
 {
     [Fact]
+    public void Builtin_targets_cover_video_cdn_and_voice_edges()
+    {
+        Assert.Contains(PresetSurvey.Builtin, t => t.Host == "manifest.googlevideo.com");
+        Assert.Contains(PresetSurvey.Builtin, t => t.Host == "voice.discord.gg");
+        Assert.Contains(PresetSurvey.Builtin, t => t.Host == "media.discordapp.net");
+    }
+
+    [Fact]
+    public void Recent_video_nodes_replace_redirector_targets()
+    {
+        var targets = PresetSurvey.WithVideoNodes(
+            [new PickTarget("YouTube", "www.youtube.com"),
+             new PickTarget("YouTube", "redirector.googlevideo.com", "видео-сервер (googlevideo)"),
+             new PickTarget("YouTube", "manifest.googlevideo.com", "манифест видео")],
+            ["redirector.googlevideo.com", "rr2---sn-abc-12.googlevideo.com" ]);
+
+        Assert.Contains(targets, t => t.Host == "rr2---sn-abc-12.googlevideo.com" && t.Title == "видеопоток YouTube");
+        Assert.DoesNotContain(targets, t => t.Host == "redirector.googlevideo.com");
+        Assert.DoesNotContain(targets, t => t.Host == "manifest.googlevideo.com");
+        Assert.Contains(targets, t => t.Host == "www.youtube.com");
+    }
+
+    [Fact]
     public void Own_sites_join_once_and_skip_services_already_checked()
     {
         var targets = PresetSurvey.Targets(["www.youtube.com", "music.youtube.com", "rr3.googlevideo.com", "rutracker.org",
@@ -86,6 +109,29 @@ public sealed class PresetSurveyTests
         var result = new PickResult("A", [new PickRow(target, ok, ok, ok, new PickCheck(PickMark.Fail, TimeSpan.Zero, "обрыв на 16 КБ"))]);
 
         Assert.Equal("видео-сервер (googlevideo): обрыв на 16 КБ", PresetSurvey.Summary(result));
+    }
+
+    [Fact]
+    public void Without_addresses_nothing_is_measured_and_summary_says_so()
+    {
+        var target = new PickTarget("YouTube", "www.youtube.com");
+        var skipped = PickCheck.Skipped("имя не нашлось");
+        var result = new PickResult("A", [new PickRow(target, skipped, skipped, skipped, skipped)]);
+
+        Assert.False(result.Measured);
+        Assert.Equal(0, result.Counted);
+        Assert.Equal("нечего измерять: адреса не нашлись", PresetSurvey.Summary(result));
+
+        // Так выглядит настоящий прогон: адресов нет у всех, каждый адрес — провал, а Common()
+        // переводит провал, случившийся у всех, в «вне счёта». Без Measured карточка показала бы
+        // «0 %, всё открылось · ответ 0,00 с» (отчёт 30.12).
+        var failed = new PickCheck(PickMark.Fail, TimeSpan.Zero, "имя не нашлось");
+        var common = PresetSurvey.Common([
+            new PickResult("A", [new PickRow(target, failed, failed, failed, failed)]),
+            new PickResult("B", [new PickRow(target, failed, failed, failed, failed)])]);
+
+        Assert.All(common, r => Assert.False(r.Measured));
+        Assert.Equal("нечего измерять: адреса не нашлись", PresetSurvey.Summary(common[0]));
     }
 
     [Fact]

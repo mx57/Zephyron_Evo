@@ -51,6 +51,7 @@ internal static class WarpWatch
     /// <summary>Промахов подряд на одном способе до смены.</summary>
     internal const int Misses = 3;
 
+    private static DateTimeOffset _sessionStart;
     private static bool _started;
     private static bool _switched;
     private static DateTimeOffset _lastSwitch = DateTimeOffset.MinValue;
@@ -74,6 +75,7 @@ internal static class WarpWatch
             return;
 
         _started = true;
+        _sessionStart = DateTimeOffset.UtcNow;
         _ = Task.Run(RunAsync);
     }
 
@@ -98,12 +100,12 @@ internal static class WarpWatch
     {
         var settings = AppSettings.Load(AppSettings.DefaultPath);
 
-        if (!EngineControl.IsRunning || !settings.WarpEnabled || !settings.NeedsProxy || Warp.FileServer() is not null)
+        if (App.Exiting || !EngineControl.IsRunning || settings.ExitCheckSeconds <= 0 || !settings.WarpEnabled || !settings.NeedsProxy || Warp.FileServer() is not null)
             return;
 
         var health = ServerHealthCache.Load().Find(Warp.MasqueTag);
 
-        if (health is null)
+        if (health is null || health.CheckedAt <= _sessionStart)
             return;
 
         var way = Warp.ReadWay();
@@ -121,10 +123,10 @@ internal static class WarpWatch
             return;
         }
 
-        if (!Due(health, DateTimeOffset.Now, _lastSwitch, Switches, Pause(settings)) || !PhysicalNetwork.Up())
-            return;
-
         var now = DateTimeOffset.Now;
+
+        if (!Due(health, now, _lastSwitch, Switches, _sessionStart, settings.ExitCheckSeconds, Pause(settings)) || !PhysicalNetwork.Up())
+            return;
 
         // Провал текущего способа — до выбора следующего: иначе NextCandidate
         // видит его нейтральным и берёт соседа по кругу вместо живого способа.
@@ -134,6 +136,9 @@ internal static class WarpWatch
         // вердикт порезки UDP: QUIC и WireGuard здесь не поднимутся, и начинать
         // надо с TCP-транспортов, а не тратить по три промаха на каждый мёртвый.
         await ProbeBeforeSwitchAsync(now).ConfigureAwait(false);
+
+        if (App.Exiting || !EngineControl.IsRunning)
+            return;
 
         var stats = WarpWayMemory.Load();
         int next = PlanNext(way, settings.AetherCarrierMode, stats, now);
@@ -212,7 +217,8 @@ internal static class WarpWatch
     /// (проверка после неё и столько же промахов позади), пауза <see cref="Gap"/> и не больше круга за полчаса.
     /// </summary>
     /// <param name="gap">Пауза после смены; по умолчанию — <see cref="Gap"/>, для долгих сканов — больше (<see cref="Pause"/>).</param>
-    internal static bool Due(ServerHealth health, DateTimeOffset now, DateTimeOffset lastSwitch, Queue<DateTimeOffset> switches, TimeSpan? gap = null)
+    internal static bool Due(ServerHealth health, DateTimeOffset now, DateTimeOffset lastSwitch, Queue<DateTimeOffset> switches,
+        DateTimeOffset sessionStart = default, int intervalSeconds = 30, TimeSpan? gap = null)
     {
         var pause = gap ?? Gap;
 
@@ -223,8 +229,21 @@ internal static class WarpWatch
             return false;
 
         // Промахи, накопленные прежним способом, новому не в счёт.
-        var recent = health.RecentAt.Count >= Misses ? health.RecentAt[^Misses] : health.CheckedAt;
-        return recent > lastSwitch;
+        if (intervalSeconds <= 0 || health.RecentAt.Count < Misses || health.Recent.Count < Misses
+            || health.RecentAt[^1] != health.CheckedAt || health.CheckedAt > now)
+            return false;
+
+        var freshness = TimeSpan.FromSeconds(Math.Max(180, 2L * intervalSeconds + 60));
+        var later = now;
+        for (int i = 1; i <= Misses; i++)
+        {
+            var at = health.RecentAt[^i];
+            if (health.Recent[^i] || at <= sessionStart || at <= lastSwitch
+                || (i > 1 && at >= later) || later - at > freshness)
+                return false;
+            later = at;
+        }
+        return true;
     }
 
     /// <summary>
