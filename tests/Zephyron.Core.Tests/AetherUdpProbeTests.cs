@@ -28,13 +28,23 @@ public sealed class AetherUdpProbeTests
 
         var packet = AetherUdpProbe.VersionProbeDatagram(dcid, scid);
 
-        Assert.Equal(1 + 4 + 1 + dcid.Length + 1 + scid.Length, packet.Length);
         Assert.Equal(0xC0, packet[0]);                                    // длинный заголовок (Initial)
         Assert.Equal(new byte[] { 0x1A, 0x2A, 0x3A, 0x4A }, packet[1..5]); // зарезервированная версия
         Assert.Equal(8, packet[5]);                                       // длина DCID
         Assert.Equal(dcid, packet[6..14]);
         Assert.Equal(5, packet[14]);                                      // длина SCID
-        Assert.Equal(scid, packet[15..]);
+        Assert.Equal(scid, packet[15..20]);
+    }
+
+    [Fact]
+    public void Probe_datagram_is_padded_to_the_quic_minimum()
+    {
+        // RFC 9000 §5.2.2: сервер не отвечает Version Negotiation на пакет
+        // короче 1200 байт. Живая проверка 31.12: 20-байтовый пакет края
+        // Cloudflare не удостаивали ответом даже при рабочем UDP.
+        Assert.Equal(1200, AetherUdpProbe.ProbeDatagramSize);
+        Assert.Equal(AetherUdpProbe.ProbeDatagramSize, AetherUdpProbe.VersionProbeDatagram().Length);
+        Assert.Equal(AetherUdpProbe.ProbeDatagramSize, AetherUdpProbe.VersionProbeDatagram(new byte[8], new byte[5]).Length);
     }
 
     [Theory]
@@ -152,6 +162,58 @@ public sealed class AetherUdpProbeTests
         Assert.True(await AetherUdpProbe.UdpAliveAsync([endpoint], Wait));
 
         await answering;
+    }
+
+    [Fact]
+    public async Task Udp_is_alive_when_the_edge_answers_only_a_repeat()
+    {
+        // Край отвечает не на каждый пакет (живая проверка 31.12: лимит
+        // Version Negotiation). Первый пакет пропадает, второй получает ответ —
+        // без повторов живой UDP был бы объявлен мёртвым.
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        var answering = Task.Run(async () =>
+        {
+            var dropped = await edge.ReceiveAsync();
+            Assert.True(dropped.Buffer.Length >= 1200, "первый пакет — без паддинга");
+            var received = await edge.ReceiveAsync();
+            var reply = new byte[] { 0xDE, 0, 0, 0, 0, 8 }.Concat(received.Buffer[6..14]).ToArray();
+            await edge.SendAsync(reply, received.RemoteEndPoint);
+        });
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.True(await AetherUdpProbe.UdpAliveAsync([endpoint], TimeSpan.FromSeconds(2)));
+        watch.Stop();
+
+        // Повтор — не сразу, но и не в конце срока: 300 мс от первого пакета.
+        Assert.True(watch.Elapsed >= AetherUdpProbe.ResendInterval - TimeSpan.FromMilliseconds(50), $"ответили слишком рано: {watch.Elapsed.TotalMilliseconds:0} мс");
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"ждали слишком долго: {watch.Elapsed.TotalMilliseconds:0} мс");
+
+        await answering;
+    }
+
+    [Fact]
+    public async Task Udp_silent_edge_is_asked_again_until_the_deadline()
+    {
+        // Молчащий край получает не один пакет, а повторы до конца срока.
+        using var edge = new UdpClient(Loopback(0));
+        var endpoint = (IPEndPoint)edge.Client.LocalEndPoint!;
+
+        int received = 0;
+        var counting = Task.Run(async () =>
+        {
+            while (true)
+            {
+                var packet = await edge.ReceiveAsync();
+                Assert.True(packet.Buffer.Length >= 1200, "повтор — без паддинга");
+                Interlocked.Increment(ref received);
+            }
+        });
+
+        Assert.False(await AetherUdpProbe.UdpAliveAsync([endpoint], TimeSpan.FromMilliseconds(700)));
+
+        Assert.InRange(received, 2, 4);
     }
 
     [Fact]

@@ -42,7 +42,17 @@ public sealed record AetherUdpProbeResult(
 /// именно MASQUE-края из записей движка и запасные адреса диапазонов WARP;
 /// засчитывается только Version Negotiation (версия 0 в длинном заголовке) от
 /// целевого края — случайный пакет на локальный порт не даёт ложного «UDP
-/// доходит». Приём проверен на живом QUIC-сервере.
+/// доходит».
+/// </para>
+/// <para>
+/// Пакет дополнен до 1200 байт (RFC 9000 §5.2.2: сервер не отвечает Version
+/// Negotiation на пакет короче 1200 байт) и, пока идёт ожидание, спрашивается
+/// снова каждые 300 мс — каждый раз свежим пакетом с новыми идентификаторами
+/// (повтор того же пакета край не удостаивает ответом). Живая проверка 31.12
+/// на сети с рабочим UDP: 20-байтовый пакет не получил ответа ни разу
+/// (0 из 10 проб — ложный вердикт «режется UDP»), полный пакет — не каждый
+/// раз (лимит ответов), а с повторами свежим пакетом вердикт «UDP доходит»
+/// получен в 8 из 8 проб.
 /// Cloudflare режет трафик из диапазонов дата-центров, так что на машинах
 /// хостинг-провайдеров пробник может не дождаться ответа при живом UDP —
 /// это ограничение среды, а не метода.
@@ -52,6 +62,12 @@ public static class AetherUdpProbe
 {
     /// <summary>Сколько ждать ответа края на один пакет.</summary>
     public static readonly TimeSpan Timeout = TimeSpan.FromSeconds(2);
+
+    /// <summary>Размер пакета-пробника: минимум RFC 9000, короче сервер не удостаивает ответом.</summary>
+    public const int ProbeDatagramSize = 1200;
+
+    /// <summary>Как часто повторять пакет, пока край молчит: ответ приходит не на каждый пакет.</summary>
+    public static readonly TimeSpan ResendInterval = TimeSpan.FromMilliseconds(300);
 
     /// <summary>
     /// Запасные края: диапазоны WARP Cloudflare (162.159.192.0/24,
@@ -69,11 +85,12 @@ public static class AetherUdpProbe
     /// <summary>
     /// Пакет-пробник с заданными идентификаторами: длинный заголовок QUIC
     /// (Initial) с зарезервированной версией — сервер обязан ответить
-    /// Version Negotiation.
+    /// Version Negotiation. Хвост до <see cref="ProbeDatagramSize"/> —
+    /// случайный паддинг: версию сервер не знает и тело не разбирает.
     /// </summary>
     public static byte[] VersionProbeDatagram(ReadOnlySpan<byte> dcid, ReadOnlySpan<byte> scid)
     {
-        var packet = new byte[1 + 4 + 1 + dcid.Length + 1 + scid.Length];
+        var packet = new byte[ProbeDatagramSize];
 
         packet[0] = 0xC0;                       // длинный заголовок, тип Initial
         packet[1] = 0x1A;                        // версия 0x1a2a3a4a — зарезервированная
@@ -84,6 +101,7 @@ public static class AetherUdpProbe
         dcid.CopyTo(packet.AsSpan(6, dcid.Length));
         packet[6 + dcid.Length] = (byte)scid.Length;
         scid.CopyTo(packet.AsSpan(7 + dcid.Length, scid.Length));
+        RandomNumberGenerator.Fill(packet.AsSpan(7 + dcid.Length + scid.Length));
 
         return packet;
     }
@@ -298,12 +316,38 @@ public static class AetherUdpProbe
 
             // Подключённый сокет отбрасывает пакеты с чужих адресов, а мусор от
             // самого края не засчитываем: ждём Version Negotiation до срока.
+            // Пока ждём — спрашиваем снова: край отвечает не на каждый пакет, и
+            // одна потеря не должна превращать живой UDP в мёртвый. Каждый
+            // повтор — свежий пакет с новыми идентификаторами: повтор того же
+            // пакета край, по живой проверке 31.12, не удостаивает ответом.
+            // Приём и отправка чередуются в одном потоке: сокет не знает
+            // одновременных операций.
+            var receive = client.ReceiveAsync(linked.Token).AsTask();
+            var resend = Task.Delay(ResendInterval, linked.Token);
+
             while (true)
             {
-                var received = await client.ReceiveAsync(linked.Token);
+                var done = await Task.WhenAny(receive, resend).ConfigureAwait(false);
+
+                linked.Token.ThrowIfCancellationRequested();
+
+                if (done == resend)
+                {
+                    await client.SendAsync(VersionProbeDatagram(), linked.Token).ConfigureAwait(false);
+                    resend = Task.Delay(ResendInterval, linked.Token);
+                    continue;
+                }
+
+                var received = await receive.ConfigureAwait(false);
+                receive = client.ReceiveAsync(linked.Token).AsTask();
 
                 if (LooksVersionNegotiation(received.Buffer))
+                {
+                    // Незавершённый приём гасим здесь, а не снятием сокета: задача
+                    // завершается отменой, а не ошибкой освобождённого сокета.
+                    linked.Cancel();
                     return received.Buffer;
+                }
             }
         }
         catch (OperationCanceledException)
