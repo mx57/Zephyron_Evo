@@ -145,8 +145,9 @@ Actions репозитория.
 - [x] **Возвращена эволюция пресетов** из `legacy/zephyron-1.8.3-evo.2`: `src/Zephyron.Supervisor/Evolution` (19 файлов), `src/Zephyron.Zapret/Evolution` (5 файлов), тесты (`GeneticEvolutionTests`, `GeneticEvolutionLiveCheckTests`, `EvolutionEngineAuditFixTests`; 40 проверок), игнор рабочих файлов `config/evolution-settings.json`, `config/evolution/`, `config/settings.json`, `config/zephyron.json.last`. Коммит `317fa13`.
 - [x] **Отдельный раздел «Эволюция»** в боковом меню (`MainWindow.xaml` / `.xaml.cs`), `EvolutionView` подключён в switch разделов, добавлен токен `PagePad` в `Tokens.xaml`, тест загрузки разделов и порядок меню обновлены. Коммит `9248616`.
 - [x] **Проверки:** Release-сборка `Zephyron.sln` и `Zephyron.Gui.sln` с `-warnaserror` — 0 предупреждений, 0 ошибок; Core 3130/3130; GUI 431/431 (при первом прогоне два теста сбора памяти с полным окном нестабильны, повторный прогон зелёный).
-- [x] **Релизный архив:** `pack.cmd` собрал `dist\Zephyron-2.0.10-evo.5.zip` (проверить содержимое: есть `Zephyron.exe`, движки, `shipped-files.txt`; нет личных `config/settings.json`, `config/evolution*`).
-- [x] Документация: `README.md` (база 2.0.10, строка про эволюцию), `docs/release-notes.md` (раздел 2.0.10-evo.5 + история оригинала), `QA_STATE.md`, `docs/aether.md`.
+- [x] **Релизный архив:** `pack.cmd` собрал `dist\Zephyron-2.0.10-evo.5.zip` (158 962 598 байт, SHA-256 `B6F2401CF7A7F01A09E93E75899F7DAB4529C0CE94D661D6EC0B5E67ED32D952`); проверено: внутри `Zephyron.exe`, движки, `shipped-files.txt` и `config/zephyron.example.json`, нет личных `config/settings.json`, `config/evolution*`, `config/window.json` и `runtime/`.
+- [x] Документация: `README.md` (база 2.0.10, строка про эволюцию), `docs/release-notes.md` (раздел `2.0.10-evo.5` + история оригинала; `release_notes.py` извлекает только этот раздел), `QA_STATE.md`, `docs/aether.md`. Коммиты `9f96cf5`, `07313f8`.
+- [x] Ветка `zephyron` отправлена в `mx57/Zephyron_Evo` (`40f99e7..07313f8`).
 
 ## Почему именно это
 
