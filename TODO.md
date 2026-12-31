@@ -139,6 +139,15 @@ Actions репозитория.
       `AetherFragmentWireguard`. Тесты: `AetherServiceTests` +3,
       `AetherRuResilienceTests` уточнены. `17799f6`
 
+## Сделано (31.12): синхронизация с 2.0.10 и возврат эволюции
+
+- [x] **Синхронизирован оригинал NineUPFLOW/Zephyron 2.0.10** (`9b74e09`) в ветку `zephyron`. Конфликты сведены с сохранением доработок форка: `WarpWatch.Due` (сессия, интервал, свежесть) вместе с паузой `Pause(settings)`, `ProcessSupervisor` хранит и отмену, и заметку о перезапуске Aether, карточка WARP использует null-safe `Exits()` с подписью «встроенный (aether)». Версия форка — `2.0.10-evo.5`. Коммит `d5e2e66`.
+- [x] **Возвращена эволюция пресетов** из `legacy/zephyron-1.8.3-evo.2`: `src/Zephyron.Supervisor/Evolution` (19 файлов), `src/Zephyron.Zapret/Evolution` (5 файлов), тесты (`GeneticEvolutionTests`, `GeneticEvolutionLiveCheckTests`, `EvolutionEngineAuditFixTests`; 40 проверок), игнор рабочих файлов `config/evolution-settings.json`, `config/evolution/`, `config/settings.json`, `config/zephyron.json.last`. Коммит `317fa13`.
+- [x] **Отдельный раздел «Эволюция»** в боковом меню (`MainWindow.xaml` / `.xaml.cs`), `EvolutionView` подключён в switch разделов, добавлен токен `PagePad` в `Tokens.xaml`, тест загрузки разделов и порядок меню обновлены. Коммит `9248616`.
+- [x] **Проверки:** Release-сборка `Zephyron.sln` и `Zephyron.Gui.sln` с `-warnaserror` — 0 предупреждений, 0 ошибок; Core 3130/3130; GUI 431/431 (при первом прогоне два теста сбора памяти с полным окном нестабильны, повторный прогон зелёный).
+- [x] **Релизный архив:** `pack.cmd` собрал `dist\Zephyron-2.0.10-evo.5.zip` (проверить содержимое: есть `Zephyron.exe`, движки, `shipped-files.txt`; нет личных `config/settings.json`, `config/evolution*`).
+- [x] Документация: `README.md` (база 2.0.10, строка про эволюцию), `docs/release-notes.md` (раздел 2.0.10-evo.5 + история оригинала), `QA_STATE.md`, `docs/aether.md`.
+
 ## Почему именно это
 
 Замер владельца (docs/aether.md §5.6, «живая проверка 19.12»): на его сети

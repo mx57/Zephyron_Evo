@@ -3,14 +3,14 @@
 [![Релизы](https://img.shields.io/github/v/release/mx57/Zephyron_Evo?label=%D1%80%D0%B5%D0%BB%D0%B8%D0%B7&style=for-the-badge)](https://github.com/mx57/Zephyron_Evo/releases)
 [![Лицензия](https://img.shields.io/github/license/mx57/Zephyron_Evo?label=%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F&style=for-the-badge)](LICENSE)
 
-**Zephyron Evo** — форк [Zephyron](https://github.com/NineUPFLOW/Zephyron) для Windows. База форка — Zephyron 2.0.5 (автор — [NineUPFLOW](https://github.com/NineUPFLOW), MIT). Десинк (Zapret / winws2), маршруты, подписки, TG Proxy, DNS и остальные возможности оригинала сохранены. Главное изменение — **бесплатный WARP переведён с встроенного MASQUE-клиента sing-box на отдельный движок [Aether](https://github.com/CluvexStudio/Aether) 2.5.0** и получил полноценное управление: восемь транспортов, выбор страны выхода, носители Tor/Psiphon, диагностику и самообновление ядра.
+**Zephyron Evo** — форк [Zephyron](https://github.com/NineUPFLOW/Zephyron) для Windows. База форка — Zephyron 2.0.10 (автор — [NineUPFLOW](https://github.com/NineUPFLOW), MIT). Десинк (Zapret / winws2), маршруты, подписки, TG Proxy, DNS и остальные возможности оригинала сохранены. Главное изменение — **бесплатный WARP переведён с встроенного MASQUE-клиента sing-box на отдельный движок [Aether](https://github.com/CluvexStudio/Aether) 2.5.0** и получил полноценное управление: восемь транспортов, выбор страны выхода, носители Tor/Psiphon, диагностику и самообновление ядра. В форк также возвращён отдельный раздел **«Эволюция»** — генетический отбор и самоисцеление пресетов winws2.
 
 > [!IMPORTANT]
 > Это самостоятельный форк, а не официальный выпуск NineUPFLOW. Оригинальный проект и его сообщество — [NineUPFLOW/Zephyron](https://github.com/NineUPFLOW/Zephyron); ошибки форка сообщайте в [issues mx57/Zephyron_Evo](https://github.com/mx57/Zephyron_Evo/issues).
 
 ## Чем отличается от версии автора
 
-| Возможность | Версия автора (Zephyron 2.0.5) | Zephyron Evo |
+| Возможность | Версия автора (Zephyron 2.0.10) | Zephyron Evo |
 | --- | --- | --- |
 | Движок бесплатного WARP | встроенный MASQUE-выход в sing-box extended | отдельный процесс **Aether 2.5.0** (`engines\aether\aether.exe`) |
 | Транспорты | три варианта MASQUE: H2 по имени, H2 на IP:8443 и QUIC | **восемь профилей**: MASQUE H2/H3, WireGuard, gool H2/H3, gool-classic, MIM H2/H3 |
@@ -24,6 +24,7 @@
 | Обновление ядра WARP | вручную вместе с выпуском программы | проверка релиза CluvexStudio/Aether, обязательный SHA-256, проверка возможностей нового ядра, бэкап, замена и откат |
 | Защита от смены CLI движка | флаги зашиты в код | `AetherCapabilities`: кэшированный разбор `--help`/`--version`, неподдерживаемые необязательные флаги не передаются |
 | Упаковка релиза | при flat-раскладке `tools\` копировался целиком в `engines\sing-box` и `engines\tg-ws-proxy` | копируются только нужные файлы движков — без дублей примерно на 220 МБ |
+| Эволюция пресетов | отсутствует | отдельный раздел «Эволюция»: генетический отбор, пробы фитнеса, память популяции, экспорт/импорт ДНК, самоисцеление и экспресс-диагностика ключевых сервисов |
 
 ### Что это даёт на практике
 
