@@ -275,12 +275,12 @@ public sealed class FixesSignalTests
             var list = (StackPanel)window.FindName("NavList");
             var tags = list.Children.OfType<RadioButton>().Select(r => (string)r.Tag).ToArray();
 
-            Assert.Equal(["status", "vpn", "desync", "routes", "tgproxy", "check", "hosts", "watch", "dns", "doctor", "look", "more"], tags);
+            Assert.Equal(["status", "vpn", "desync", "routes", "tgproxy", "check", "evolution", "hosts", "watch", "dns", "doctor", "look", "more"], tags);
 
             App.SetAdvanced(false);
             Pump();
             var shown = list.Children.OfType<RadioButton>().Where(r => r.Visibility == Visibility.Visible).Select(r => (string)r.Tag).ToArray();
-            Assert.Equal(["status", "vpn", "desync", "routes", "tgproxy", "check", "doctor", "look", "more"], shown);
+            Assert.Equal(["status", "vpn", "desync", "routes", "tgproxy", "check", "evolution", "doctor", "look", "more"], shown);
         }
         finally
         {
