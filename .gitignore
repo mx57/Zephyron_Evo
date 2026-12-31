@@ -89,6 +89,13 @@ config/dns.user.json.broken
 # без файла список идёт по алфавиту.
 config/preset-order.json
 
+# Эволюция пресетов: личные настройки и сохранённая популяция. Файлы ведёт
+# сама программа; в историю им не нужно, как и остальным рабочим настройкам.
+config/evolution-settings.json
+config/evolution/
+config/settings.json
+config/zephyron.json.last
+
 # Черновая записка, оставшаяся от прошлой работы. В репозиторий не идёт,
 # но и удалять её не нам: лежит на диске, если ещё пригодится.
 docs/rollback-todo.md
