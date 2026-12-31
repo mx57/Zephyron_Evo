@@ -182,6 +182,22 @@ SHA-256 совпал) — подробности в `docs/aether.md`, разде
       движка), регистрация пяти записей, 7 транспортов из 8 с `warp=on`
       (MASQUE H2/H3, gool H2/H3, gool-classic, mim H2/H3), политика стран на
       движке и в `zy aether check`, конфиги маршрутов проходят `sing-box check`.
+- [x] **Хеш winws2 в релизе** — слияние с оригиналом принесло в `release.yml`
+      хеш другой сборки (`d3f878ee…`), которой upstream больше не отдаёт;
+      выпуск падал на сверке с файлом из черновика `engines`. Возвращён хеш
+      сборки из черновика (`b67efa7f…` — та, что ушла в 2.0.5-evo.3/4; файл
+      из архива 2.0.5-evo.4 сверен). `37f92b4`
+- [x] **Выпуск `v2.0.10-evo.5` опубликован**: workflow `release`
+      ([run 52977998488](https://github.com/mx57/Zephyron_Evo/actions/runs/52977998488))
+      на коммите `37f92b4`, тег `v2.0.10-evo.5`,
+      [Zephyron-2.0.10-evo.5.zip](https://github.com/mx57/Zephyron_Evo/releases/tag/v2.0.10-evo.5)
+      — 158 629 602 байт, SHA-256
+      `c4ea8f56d6b530d9bd267fd60a3c79ce7aa55df1406ea6f14d49326665506fba`.
+      Архив скачан и сверен: хеш совпал, `Zephyron.exe` (176 423 765 байт)
+      несёт версию 2.0.10-evo.5, `aether.exe` побайтно равен официальному
+      v2.5.0, `winws2.exe` — хешу из черновика, `pt/` и `LICENSES/` на месте,
+      личных файлов (`config/zephyron.json`, `config/evolution*`, `runtime/`)
+      нет.
 
 ## Почему именно это
 
