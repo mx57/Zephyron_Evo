@@ -461,6 +461,9 @@
                                 <TextBlock x:Name="WarpWayStats" Style="{StaticResource Caption}" TextWrapping="Wrap"
                                            Margin="0,4,0,0" Visibility="Collapsed"
                                            ToolTip="Память транспортов сторожа WARP (runtime\warp-ways.json): как способы подключения отвечали вживую — свежий успех «отвечает», свежий провал «молчит»" />
+                                <TextBlock x:Name="WarpWayHint" Style="{StaticResource Caption}" TextWrapping="Wrap" Foreground="{DynamicResource Warn}"
+                                           Margin="0,4,0,0" Visibility="Collapsed"
+                                           Text="Прямой WireGuard с политикой стран выхода в Aether v2.5.0 не поднимается: страна выхода не читается, края перебираются бесконечно. Выберите MASQUE или gool либо уберите политику стран." />
                             </StackPanel>
                         </HeaderedContentControl>
 

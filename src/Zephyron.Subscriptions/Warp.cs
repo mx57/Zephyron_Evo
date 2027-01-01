@@ -414,6 +414,15 @@ public static class Warp
         AetherProfile.MimH3,
     ];
 
+    /// <summary>
+    /// Прямой WireGuard вместе с политикой стран выхода (<c>--exit-loc</c>):
+    /// в Aether v2.5.0 такая пара не поднимается — туннель валидируется, страна
+    /// выхода не читается, края перебираются бесконечно (живая проверка 31.12).
+    /// </summary>
+    public static bool WireGuardWithExitLoc(int way, string? exitLoc) =>
+        Ways[Math.Clamp(way, 0, Ways.Count - 1)] == AetherProfile.WireGuard
+        && !string.IsNullOrWhiteSpace(exitLoc?.Trim());
+
     /// <summary>Профиль способа словами для журнала.</summary>
     public static string DescribeWay(int way) => Ways[Math.Clamp(way, 0, Ways.Count - 1)] switch
     {

@@ -1880,6 +1880,12 @@ public partial class VpnView : UserControl
         WarpWayStats.Text = wayStats;
         WarpWayStats.Visibility = wayStats.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
+        // Прямой WireGuard с политикой стран выхода в Aether v2.5.0 не поднимается (живая проверка
+        // 31.12): предупреждаем в карточке сразу, а не после трёх промахов сторожа в журнале.
+        WarpWayHint.Visibility = file is null && Warp.WireGuardWithExitLoc(Warp.ActiveWay(), settings.AetherExitLoc)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
         AetherScanButton.Content = AetherScanLabel(settings.AetherScanMode);
         AetherNoizeButton.Content = AetherNoizeLabel(settings.AetherNoize);
         AetherIpButton.Content = AetherIpLabel(settings.AetherIpVersion);
