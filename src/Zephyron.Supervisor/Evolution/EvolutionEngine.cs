@@ -186,13 +186,36 @@ public sealed class EvolutionEngine
     {
         var semaphore = new SemaphoreSlim(1);
         var fitnessCache = new System.Collections.Concurrent.ConcurrentDictionary<string, FitnessResult>(StringComparer.Ordinal);
-        string ispAsn = _lastDetectedIsp?.Asn ?? "AS0";
+
+        // Ключ кэша — геном плюс контекст замера: шаблон (всё, что не входит в гены), хосты,
+        // профиль и таймаут. Прежде ключ был один на геном, и оценка, скажем, восьми хостов
+        // на другом пресете уходила новому замеру как готовая.
+        string context = EvolutionComparison.ContextKey(basePreset, settings);
+        string Key(string signature) => context + "|" + signature;
+
+        static void Apply(PresetIndividual ind, FitnessResult result)
+        {
+            ind.FitnessScore = result.Score;
+            ind.ProbesPassed = result.Passed;
+            ind.ProbesTotal = result.Total;
+            ind.AvgLatencyMs = result.AvgLatencyMs;
+            ind.StreamingSpeedKBps = result.StreamingSpeedKBps;
+            ind.LastHostOutcomes = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
+            ind.LastHostDetails = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Detail);
+        }
+
+        _lastDetectedIsp ??= await IspIdentifier.ResolveCurrentIspAsync(ct);
+        string ispAsn = _lastDetectedIsp.Asn ?? "AS0";
+        int cacheHits = 0;
+        int diskHits = 0;
+        var persistedKeys = new HashSet<string>(StringComparer.Ordinal);
         if (settings.EnablePersistentCache)
         {
             var persisted = await _store.LoadGenomeCacheAsync(ispAsn, TimeSpan.FromHours(24), ct: ct);
-            foreach (var (sig, entry) in persisted)
+            foreach (var (key, entry) in persisted)
             {
-                fitnessCache[sig] = new FitnessResult
+                persistedKeys.Add(key);
+                fitnessCache[key] = new FitnessResult
                 {
                     Score = entry.Score,
                     Passed = entry.Passed,
@@ -216,6 +239,9 @@ public sealed class EvolutionEngine
 
         int maxGen = settings.FastSprintMode ? Math.Min(settings.MaxGenerations, 4) : settings.MaxGenerations;
         int targetPopSize = settings.FastSprintMode ? Math.Min(settings.PopulationSize, 10) : settings.PopulationSize;
+        int engineFailures = 0;
+        int launched = 0;
+        int aborted = 0;
 
         for (int gen = startGeneration; gen < maxGen; gen++)
         {
@@ -241,47 +267,57 @@ public sealed class EvolutionEngine
                     return;
                 }
 
-                var sig = ind.GetGenomeSignature();
-                if (fitnessCache.TryGetValue(sig, out var cached))
+                var key = Key(ind.GetGenomeSignature());
+                if (fitnessCache.TryGetValue(key, out var cached))
                 {
-                    ind.FitnessScore = cached.Score;
-                    ind.ProbesPassed = cached.Passed;
-                    ind.ProbesTotal = cached.Total;
-                    ind.AvgLatencyMs = cached.AvgLatencyMs;
-                    ind.StreamingSpeedKBps = cached.StreamingSpeedKBps;
-                    ind.LastHostOutcomes = cached.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
+                    Apply(ind, cached);
                     Interlocked.Increment(ref evaluatedCount);
+                    Interlocked.Increment(ref cacheHits);
+                    if (persistedKeys.Contains(key))
+                        Interlocked.Increment(ref diskHits);
                     return;
                 }
 
                 await semaphore.WaitAsync(ct);
                 try
                 {
-                    if (softStopToken.IsCancellationRequested)
+                    if (softStopToken.IsCancellationRequested || Volatile.Read(ref aborted) == 1)
                         return;
 
-                    if (fitnessCache.TryGetValue(sig, out cached))
+                    if (fitnessCache.TryGetValue(key, out cached))
                     {
-                        ind.FitnessScore = cached.Score;
-                        ind.ProbesPassed = cached.Passed;
-                        ind.ProbesTotal = cached.Total;
-                        ind.AvgLatencyMs = cached.AvgLatencyMs;
-                        ind.StreamingSpeedKBps = cached.StreamingSpeedKBps;
-                        ind.LastHostOutcomes = cached.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
+                        Apply(ind, cached);
                         Interlocked.Increment(ref evaluatedCount);
+                        Interlocked.Increment(ref cacheHits);
+                        if (persistedKeys.Contains(key))
+                            Interlocked.Increment(ref diskHits);
                         return;
                     }
 
                     var result = await _probe.EvaluateAsync(ind, basePreset, settings, ct);
-                    fitnessCache[sig] = result;
 
-                    ind.FitnessScore = result.Score;
-                    ind.ProbesPassed = result.Passed;
-                    ind.ProbesTotal = result.Total;
-                    ind.AvgLatencyMs = result.AvgLatencyMs;
-                    ind.StreamingSpeedKBps = result.StreamingSpeedKBps;
-                    ind.LastHostOutcomes = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
-                    ind.LastHostDetails = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Detail);
+                    if (result.EngineFailed)
+                    {
+                        // Результат о среде, а не об особи: в кэш не пишем.
+                        var why = result.EngineFailure ?? "движок не поднялся";
+                        var failures = Interlocked.Increment(ref engineFailures);
+                        Apply(ind, result);
+
+                        if (Interlocked.CompareExchange(ref launched, 0, 0) == 0 && failures >= 3)
+                        {
+                            Volatile.Write(ref aborted, 1);
+                            throw new InvalidOperationException(
+                                $"winws2 не поднялся ни разу ({failures} попыток): {why}. " +
+                                "Эволюция остановлена — проверьте права администратора и закройте другие обходчики DPI.");
+                        }
+
+                        return;
+                    }
+
+                    Interlocked.Exchange(ref engineFailures, 0);
+                    Interlocked.Increment(ref launched);
+                    fitnessCache[key] = result;
+                    Apply(ind, result);
 
                     int count = Interlocked.Increment(ref evaluatedCount);
                     var passSummary = string.Join(", ", result.HostResults.Select(h => $"{h.Key}: {(h.Value.Success ? "✔" : "✖")}"));
@@ -307,32 +343,18 @@ public sealed class EvolutionEngine
 
             await Task.WhenAll(tasks);
 
-            var genCandidates = population.Where(i => i.HasValidFitness).ToList();
-            var genBest = genCandidates
-                .OrderByDescending(i => i.ProbesPassed)
-                .ThenBy(i => i.AvgLatencyMs)
-                .ThenByDescending(i => i.FitnessScore)
-                .FirstOrDefault();
-
-            if (genBest is not null)
+            // Лучшая из поколения — по тому же правилу, что и сравнение с рекордом.
+            PresetIndividual? genBest = null;
+            foreach (var candidate in population.Where(i => i.HasValidFitness))
             {
-                if (!bestOverall.HasValidFitness)
-                {
-                    bestOverall = genBest;
-                }
-                else
-                {
-                    // Гарантия против деградации: особь принимается, только если она лучше по проходимости или пингу
-                    bool isBetter = genBest.ProbesPassed > bestOverall.ProbesPassed
-                        || (genBest.ProbesPassed == bestOverall.ProbesPassed && genBest.AvgLatencyMs < bestOverall.AvgLatencyMs)
-                        || (genBest.ProbesPassed == bestOverall.ProbesPassed && genBest.AvgLatencyMs == bestOverall.AvgLatencyMs && genBest.FitnessScore > bestOverall.FitnessScore);
-
-                    if (isBetter)
-                    {
-                        bestOverall = genBest;
-                    }
-                }
+                if (genBest is null || EvolutionComparison.IsBetter(candidate, genBest))
+                    genBest = candidate;
             }
+
+            // Гарантия против деградации: особь принимается, только если она лучше —
+            // с запасом на шум замера (см. EvolutionComparison).
+            if (genBest is not null && (!bestOverall.HasValidFitness || EvolutionComparison.IsBetter(genBest, bestOverall)))
+                bestOverall = genBest;
 
             // Промежуточный отчёт
             progress.Report(new EvolutionProgress
@@ -345,7 +367,9 @@ public sealed class EvolutionEngine
                 BestLatencyMs = bestOverall.AvgLatencyMs,
                 BestHostResults = bestOverall.LastHostOutcomes,
                 BestPresetName = basePreset.Name,
-                Phase = $"Поколение {gen + 1}/{maxGen}: Селекция и эволюционный отбор",
+                Phase = $"Поколение {gen + 1}/{maxGen}: Селекция и эволюционный отбор" + (cacheHits > 0 ? $" (оценок из кэша: {cacheHits})" : ""),
+                CacheHits = cacheHits,
+                DiskCacheHits = diskHits,
             });
 
             // Сохраняем состояние на диск и персистентный кэш геномов
@@ -353,7 +377,11 @@ public sealed class EvolutionEngine
             if (settings.EnablePersistentCache && !fitnessCache.IsEmpty)
             {
                 var now = DateTimeOffset.UtcNow;
-                var cacheEntries = fitnessCache.ToDictionary(
+                // На диск — только настоящие замеры: «движок не поднялся» говорит о среде,
+                // и на сутки запоминать это нечего.
+                var cacheEntries = fitnessCache
+                    .Where(kv => !kv.Value.EngineFailed)
+                    .ToDictionary(
                     k => k.Key,
                     v => new EvolutionStore.GenomeCacheEntry(
                         v.Value.Score,
@@ -445,12 +473,8 @@ public sealed class EvolutionEngine
                 candidate.AvgLatencyMs = res.AvgLatencyMs;
                 candidate.LastHostOutcomes = res.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
 
-                // Максимизируем проходимость и минимизируем задержку (пинг)
-                bool isBetter = candidate.ProbesPassed > winner.ProbesPassed
-                    || (candidate.ProbesPassed == winner.ProbesPassed && candidate.AvgLatencyMs < winner.AvgLatencyMs && candidate.ProbesPassed > 0)
-                    || (candidate.ProbesPassed == winner.ProbesPassed && candidate.AvgLatencyMs == winner.AvgLatencyMs && candidate.FitnessScore > winner.FitnessScore);
-
-                if (isBetter)
+                // Максимизируем проходимость, затем фитнес и пинг — с запасом на шум замера
+                if (EvolutionComparison.IsBetter(candidate, winner))
                 {
                     winner = candidate;
                 }

@@ -80,22 +80,8 @@ public sealed class IslandModel
                 .ThenByDescending(x => x.FitnessScore)
                 .FirstOrDefault();
 
-            if (currentBest is not null)
-            {
-                if (!overallBest.HasValidFitness)
-                {
-                    overallBest = currentBest;
-                }
-                else
-                {
-                    bool isBetter = currentBest.ProbesPassed > overallBest.ProbesPassed
-                        || (currentBest.ProbesPassed == overallBest.ProbesPassed && currentBest.AvgLatencyMs < overallBest.AvgLatencyMs)
-                        || (currentBest.ProbesPassed == overallBest.ProbesPassed && currentBest.AvgLatencyMs == overallBest.AvgLatencyMs && currentBest.FitnessScore > overallBest.FitnessScore);
-
-                    if (isBetter)
-                        overallBest = currentBest;
-                }
-            }
+            if (currentBest is not null && (!overallBest.HasValidFitness || EvolutionComparison.IsBetter(currentBest, overallBest)))
+                overallBest = currentBest;
 
             progress.Report(new EvolutionProgress
             {

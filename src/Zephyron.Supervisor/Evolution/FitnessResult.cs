@@ -39,6 +39,18 @@ public sealed record FitnessResult
     /// <summary>Детальные исходы по каждому хосту.</summary>
     public IReadOnlyDictionary<string, ProbeOutcome> HostResults { get; init; } = new Dictionary<string, ProbeOutcome>();
 
+    /// <summary>
+    /// Движок не поднялся (нет прав, драйвер занят, бинарника нет), и мерить было не при чём.
+    /// </summary>
+    /// <remarks>
+    /// Такой результат говорит о среде, а не об особи: запомнить его в кэше геномов —
+    /// значит на сутки закрыть кандидату путь к повторному замеру.
+    /// </remarks>
+    public bool EngineFailed { get; init; }
+
+    /// <summary>Почему движок не поднялся — словами движка или системы.</summary>
+    public string? EngineFailure { get; init; }
+
     public string Summary => $"{Score:P0} ({Passed}/{Total}, {AvgLatencyMs} мс, {StreamingSpeedKBps:F0} КБ/с)";
 }
 

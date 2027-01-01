@@ -24,6 +24,12 @@ public sealed record EvolutionProgress
     public PresetQualityCertificate? Certificate { get; init; }
     public IspProfile? DetectedIsp { get; init; }
 
+    /// <summary>Сколько оценок в этом прогоне взято из кэша геномов (в памяти или на диске).</summary>
+    public int CacheHits { get; init; }
+
+    /// <summary>Из них взято из файла прошлых прогонов (остальные — повторы внутри этого).</summary>
+    public int DiskCacheHits { get; init; }
+
     /// <summary>Сколько рецептов осталось в пуле после отсева неисполнимых для шаблона.</summary>
     public int PoolRecipes { get; init; }
 

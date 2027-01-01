@@ -164,7 +164,9 @@ public sealed class FitnessProbe : IFitnessProbe
                 AvgLatencyMs = 0,
                 StreamingSpeedKBps = 0.0,
                 DiscordVoicePassed = false,
-                HostResults = fallback
+                HostResults = fallback,
+                EngineFailed = true,
+                EngineFailure = "winws2 не найден"
             };
         }
 
@@ -380,7 +382,9 @@ public sealed class FitnessProbe : IFitnessProbe
                 StreamingSpeedKBps = maxSpeed,
                 DiscordVoicePassed = voicePassed,
                 CanaryBroken = canaryBroken && passed > 0,
-                HostResults = outcomes
+                HostResults = outcomes,
+                EngineFailed = launchError is not null,
+                EngineFailure = launchError
             };
         }
         catch (Exception ex)
@@ -404,7 +408,9 @@ public sealed class FitnessProbe : IFitnessProbe
                 AvgLatencyMs = 0,
                 StreamingSpeedKBps = 0.0,
                 DiscordVoicePassed = false,
-                HostResults = fallbackOutcomes
+                HostResults = fallbackOutcomes,
+                EngineFailed = true,
+                EngineFailure = RecipeTrial.Short(ex)
             };
         }
         finally
