@@ -899,7 +899,7 @@ public partial class EvolutionView : UserControl
         var engine = new EvolutionEngine(probe, store, exporter);
 
         // Приём → модуль Lua: пул генов берёт только то, что движок знает, а пресет подключил.
-        var luaProviders = LuaModules.Providers(LuaModules.Scan(zapretPaths.LuaDirectory));
+        var luaProviders = LuaModules.Providers(LuaModules.Scan(zapretPaths!.LuaDirectory));
 
         bool zeroDowntime = ZeroDowntimeCheck?.IsChecked == true;
         bool wasRunning = EngineControl.IsRunning;
