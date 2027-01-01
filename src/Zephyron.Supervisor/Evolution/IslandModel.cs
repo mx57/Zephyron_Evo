@@ -11,14 +11,17 @@ public sealed class IslandModel
     /// <summary>
     /// Запускает эволюцию на нескольких изолированных субпопуляциях с периодической миграцией элиты.
     /// </summary>
+    /// <param name="luaProviders">
+    /// Приём → модуль Lua по разбору папки движка; у каждого острова — свой пул под свой шаблон.
+    /// </param>
     public async Task<PresetIndividual> RunAsync(
         IReadOnlyList<ZapretPreset> templatePresets,
         string zapretRoot,
         EvolutionSettings settings,
-        GenePool pool,
         IFitnessProbe probe,
         IProgress<EvolutionProgress> progress,
-        CancellationToken ct)
+        CancellationToken ct,
+        IReadOnlyDictionary<string, string>? luaProviders = null)
     {
         var rng = new Random();
         int islandsCount = Math.Max(2, templatePresets.Count);
@@ -26,9 +29,12 @@ public sealed class IslandModel
 
         // Инициализируем острова
         var islands = new List<List<PresetIndividual>>();
+        var pools = new List<GenePool>();
         for (int i = 0; i < islandsCount; i++)
         {
             var basePreset = templatePresets[i % templatePresets.Count];
+            var pool = GenePool.ForPreset(basePreset, luaProviders);
+            pools.Add(pool);
             var islandPop = new List<PresetIndividual>
             {
                 PresetIndividual.FromPreset(basePreset, 0)
@@ -145,9 +151,9 @@ public sealed class IslandModel
                     var p2 = GeneticOperators.TournamentSelect(islands[i], rng, settings.TournamentSize);
                     var (c1, c2) = GeneticOperators.Crossover(p1, p2, gen + 1, rng, settings.CrossoverRate);
 
-                    nextGen.Add(GeneticOperators.Mutate(c1, pool, gen + 1, rng, settings.MutationRate));
+                    nextGen.Add(GeneticOperators.Mutate(c1, pools[i], gen + 1, rng, settings.MutationRate));
                     if (nextGen.Count < subPopSize)
-                        nextGen.Add(GeneticOperators.Mutate(c2, pool, gen + 1, rng, settings.MutationRate));
+                        nextGen.Add(GeneticOperators.Mutate(c2, pools[i], gen + 1, rng, settings.MutationRate));
                 }
                 islands[i] = nextGen;
             }

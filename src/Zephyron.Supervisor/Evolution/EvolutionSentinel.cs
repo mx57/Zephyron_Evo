@@ -157,7 +157,8 @@ public sealed class EvolutionSentinel : IDisposable
         string zapretRoot,
         string outputDirectory,
         IProgress<EvolutionProgress>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        IReadOnlyDictionary<string, string>? luaProviders = null)
     {
         if (_isHealingActive)
             return new SelfHealingResult(false, sectionKey, null, 0, 0, "Самоисцеление уже выполняется.");
@@ -187,7 +188,8 @@ public sealed class EvolutionSentinel : IDisposable
                 sprintSettings,
                 outputDirectory,
                 dummyProgress,
-                ct);
+                ct,
+                luaProviders: luaProviders);
 
             double oldFit = currentPreset.Sections.Count > 0 ? 0.5 : 0.0;
             double newFit = result.Winner.FitnessScore;

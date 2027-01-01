@@ -270,6 +270,7 @@ public partial class EvolutionView : UserControl
     private string? _previousPresetName;
     private double _initialBaseFitness = 0.0;
     private int _lastLoggedGen = -1;
+    private bool _poolReported;
     private EvolutionSentinel? _sentinel;
     private DegradationReport? _currentDegradation;
     private IspProfile? _lastDetectedIsp;
@@ -883,6 +884,7 @@ public partial class EvolutionView : UserControl
         FitnessHistoryCard.Visibility = Visibility.Collapsed;
         _initialBaseFitness = 0.0;
         _lastLoggedGen = -1;
+        _poolReported = false;
 
         _cts = new CancellationTokenSource();
         _softStopCts = new CancellationTokenSource();
@@ -895,6 +897,9 @@ public partial class EvolutionView : UserControl
         var store = new EvolutionStore();
         var exporter = new PresetExporter();
         var engine = new EvolutionEngine(probe, store, exporter);
+
+        // Приём → модуль Lua: пул генов берёт только то, что движок знает, а пресет подключил.
+        var luaProviders = LuaModules.Providers(LuaModules.Scan(zapretPaths.LuaDirectory));
 
         bool zeroDowntime = ZeroDowntimeCheck?.IsChecked == true;
         bool wasRunning = EngineControl.IsRunning;
@@ -929,8 +934,8 @@ public partial class EvolutionView : UserControl
 
             var outputDir = ZapretPaths.PresetDirectory;
             var result = resume
-                ? await engine.ResumeAsync(selectedPresets[0], zapretRoot, _settings, outputDir, progress, ct, softStopToken)
-                : await engine.RunAsync(selectedPresets, zapretRoot, _settings, outputDir, progress, ct, softStopToken);
+                ? await engine.ResumeAsync(selectedPresets[0], zapretRoot, _settings, outputDir, progress, ct, softStopToken, luaProviders)
+                : await engine.RunAsync(selectedPresets, zapretRoot, _settings, outputDir, progress, ct, softStopToken, luaProviders);
 
             _lastExportedFile = result.ExportPath;
             _lastWinner = result.Winner;
@@ -1005,6 +1010,12 @@ public partial class EvolutionView : UserControl
             else
             {
                 SynergyReportText.Visibility = Visibility.Collapsed;
+            }
+
+            if (prog.PoolRejections.Count > 0 && !_poolReported)
+            {
+                _poolReported = true;
+                AppendLog($"Генофонд: {prog.PoolRecipes} рецептов, {prog.PoolBlobs} образцов. Не войдут — пресет их не исполнит: {string.Join(", ", prog.PoolRejections.Take(5))}{(prog.PoolRejections.Count > 5 ? $" и ещё {prog.PoolRejections.Count - 5}" : "")}.", Brushes.LightSkyBlue);
             }
 
             if (prog.DetectedIsp is not null)
@@ -1555,13 +1566,15 @@ public partial class EvolutionView : UserControl
             _sentinel ??= new EvolutionSentinel(probe, engine);
 
             var progress = new Progress<EvolutionProgress>(UpdateProgressUi);
+            var luaProviders = LuaModules.Providers(LuaModules.Scan(zapretPaths.LuaDirectory));
             var res = await _sentinel.HealServiceAsync(
                 _currentDegradation.SectionKey,
                 selectedPreset,
                 zapretPaths.Root,
                 ZapretPaths.PresetDirectory,
                 progress,
-                CancellationToken.None);
+                CancellationToken.None,
+                luaProviders);
 
             if (res.Success && res.HealedPresetPath is not null)
             {

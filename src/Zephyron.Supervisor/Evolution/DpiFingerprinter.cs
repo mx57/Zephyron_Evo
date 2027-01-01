@@ -43,7 +43,9 @@ public static class DpiFingerprinter
         if (discordFails)
         {
             recommended.Add("multisplit:pos=sniext+1:seqovl=652");
-            recommended.Add("fake:blob=tls_discord");
+            // Образец tls_max объявляют почти все пресеты; выдуманного tls_discord ни один не знает,
+            // и такой шаг гасил бы движок на старте.
+            recommended.Add("fake:blob=tls_max:repeats=4");
         }
 
         return new DpiProfile

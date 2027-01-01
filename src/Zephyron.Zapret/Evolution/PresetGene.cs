@@ -197,10 +197,9 @@ public sealed record PresetGene
         // Выбираем рецепт из специализированного пула для этого типа сервиса
         var chosenSteps = candidatePool[rng.Next(candidatePool.Count)].ToList();
 
-        // Если известно имя хоста секции — адаптируем блоб в новом рецепте
-        if (!string.IsNullOrEmpty(sectionName))
+        // Если известно имя хоста секции — адаптируем блоб в новом рецепте (только объявленным шаблоном)
+        if (!string.IsNullOrEmpty(sectionName) && pool.GetRecommendedBlobForHost(sectionName, rng) is { } recommendedBlob)
         {
-            var recommendedBlob = GenePool.GetRecommendedBlobForHost(sectionName, rng);
             for (int i = 0; i < chosenSteps.Count; i++)
             {
                 if (chosenSteps[i].Contains("blob="))
@@ -253,9 +252,13 @@ public sealed record PresetGene
 
     private PresetGene MutateBlobRef(GenePool pool, Random rng, string? sectionName)
     {
-        string blob = !string.IsNullOrEmpty(sectionName)
-            ? GenePool.GetRecommendedBlobForHost(sectionName, rng)
-            : pool.KnownBlobs[rng.Next(pool.KnownBlobs.Count)];
+        string? blob = !string.IsNullOrEmpty(sectionName)
+            ? pool.GetRecommendedBlobForHost(sectionName, rng)
+            : pool.KnownBlobs.Count > 0 ? pool.KnownBlobs[rng.Next(pool.KnownBlobs.Count)] : null;
+
+        // Подставить нечего: необъявленный образец не поднял бы движок.
+        if (blob is null)
+            return this;
 
         // Если в шагах есть упоминание блоба, синхронизируем его
         var updatedSteps = DesyncSteps.Select(step =>

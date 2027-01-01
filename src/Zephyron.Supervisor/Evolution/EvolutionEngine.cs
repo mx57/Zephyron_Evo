@@ -33,12 +33,17 @@ public sealed class EvolutionEngine
         string outputDirectory,
         IProgress<EvolutionProgress> progress,
         CancellationToken ct,
-        CancellationToken softStopToken = default) =>
-        RunAsync([basePreset], zapretRoot, settings, outputDirectory, progress, ct, softStopToken);
+        CancellationToken softStopToken = default,
+        IReadOnlyDictionary<string, string>? luaProviders = null) =>
+        RunAsync([basePreset], zapretRoot, settings, outputDirectory, progress, ct, softStopToken, luaProviders);
 
     /// <summary>
     /// Запускает генетическую эволюцию с пулом родительских пресетов, отобранных пользователем.
     /// </summary>
+    /// <param name="luaProviders">
+    /// Приём → модуль Lua по разбору папки движка (<see cref="LuaModules.Providers"/>).
+    /// Без него пул recipes ограничен приёмами, которые шаблон уже применяет.
+    /// </param>
     public async Task<(PresetIndividual Winner, string ExportPath)> RunAsync(
         IReadOnlyList<ZapretPreset> seedPresets,
         string zapretRoot,
@@ -46,18 +51,19 @@ public sealed class EvolutionEngine
         string outputDirectory,
         IProgress<EvolutionProgress> progress,
         CancellationToken ct,
-        CancellationToken softStopToken = default)
+        CancellationToken softStopToken = default,
+        IReadOnlyDictionary<string, string>? luaProviders = null)
     {
         if (seedPresets.Count == 0)
             throw new ArgumentException("Для эволюции должен быть выбран хотя бы один родительский пресет.", nameof(seedPresets));
 
         var primaryPreset = seedPresets[0];
-        var pool = GenePool.FromPresets(seedPresets);
+        var pool = GenePool.ForPreset(primaryPreset, seedPresets, luaProviders);
         var rng = new Random();
 
         if (settings.IslandModelEnabled)
         {
-            var winnerInd = await _islandModel.RunAsync(seedPresets, zapretRoot, settings, pool, _probe, progress, ct);
+            var winnerInd = await _islandModel.RunAsync(seedPresets, zapretRoot, settings, _probe, progress, ct, luaProviders);
             return await FinalizeWinnerAsync(winnerInd, primaryPreset, settings, pool, outputDirectory, progress, rng, ct);
         }
 
@@ -71,9 +77,12 @@ public sealed class EvolutionEngine
         {
             Generation = 0,
             MaxGenerations = targetMaxGen,
-            Phase = $"Оператор: {_lastDetectedIsp.DisplaySummary} · DPI: {dpiProfile.IspFilterType}. Засевание генофонда...",
+            Phase = $"Оператор: {_lastDetectedIsp.DisplaySummary} · DPI: {dpiProfile.IspFilterType}. Пул рецептов: {pool.KnownRecipeSteps.Count}, образцов: {pool.KnownBlobs.Count}. Засевание генофонда...",
             DetectedDpiProfile = dpiProfile,
-            DetectedIsp = _lastDetectedIsp
+            DetectedIsp = _lastDetectedIsp,
+            PoolRecipes = pool.KnownRecipeSteps.Count,
+            PoolBlobs = pool.KnownBlobs.Count,
+            PoolRejections = pool.RejectedReasons
         });
 
         // Поколение 0: Засевание из ВСЕХ отобранных пресетов-родителей
@@ -83,8 +92,10 @@ public sealed class EvolutionEngine
             population.Add(PresetIndividual.FromPreset(p, 0));
         }
 
-        // Засевание популяции целевыми стратегиями под обнаруженную сигнатуру DPI
-        if (dpiProfile.RecommendedSeedSteps.Count > 0 && population.Count > 0)
+        // Засевание популяции целевыми стратегиями под обнаруженную сигнатуру DPI —
+        // только теми, которые шаблон исполнит
+        var dpiSteps = dpiProfile.RecommendedSeedSteps.Where(step => pool.IsRunnable([step])).ToList();
+        if (dpiSteps.Count > 0 && population.Count > 0)
         {
             var seedInd = population[0];
             var seededGenes = new Dictionary<string, PresetGene>(seedInd.Genes, StringComparer.OrdinalIgnoreCase);
@@ -96,7 +107,7 @@ public sealed class EvolutionEngine
                 {
                     seededGenes[secName] = gene with
                     {
-                        DesyncSteps = dpiProfile.RecommendedSeedSteps
+                        DesyncSteps = dpiSteps
                     };
                 }
             }
@@ -134,15 +145,16 @@ public sealed class EvolutionEngine
         string outputDirectory,
         IProgress<EvolutionProgress> progress,
         CancellationToken ct,
-        CancellationToken softStopToken = default)
+        CancellationToken softStopToken = default,
+        IReadOnlyDictionary<string, string>? luaProviders = null)
     {
         var saved = await _store.LoadAsync(ct: ct);
         if (saved is null || saved.Population.Count == 0)
         {
-            return await RunAsync(basePreset, zapretRoot, settings, outputDirectory, progress, ct, softStopToken);
+            return await RunAsync(basePreset, zapretRoot, settings, outputDirectory, progress, ct, softStopToken, luaProviders);
         }
 
-        var pool = GenePool.FromPresets([basePreset]);
+        var pool = GenePool.ForPreset(basePreset, [basePreset], luaProviders);
         var rng = new Random();
 
         return await RunGenerationsLoopAsync(

@@ -23,4 +23,13 @@ public sealed record EvolutionProgress
     public string? LiveOutcomeDetail { get; init; }
     public PresetQualityCertificate? Certificate { get; init; }
     public IspProfile? DetectedIsp { get; init; }
+
+    /// <summary>Сколько рецептов осталось в пуле после отсева неисполнимых для шаблона.</summary>
+    public int PoolRecipes { get; init; }
+
+    /// <summary>Сколько образцов (<c>--blob</c>) шаблон объявил.</summary>
+    public int PoolBlobs { get; init; }
+
+    /// <summary>Что отсеяно из пула и почему — приём без модуля или образец без объявления.</summary>
+    public IReadOnlyList<string> PoolRejections { get; init; } = [];
 }
