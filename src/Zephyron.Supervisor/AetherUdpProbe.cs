@@ -71,10 +71,24 @@ public static class AetherUdpProbe
 
     /// <summary>
     /// Запасные края: диапазоны WARP Cloudflare (162.159.192.0/24,
-    /// 162.159.198.x) на UDP-порту туннеля 2408 и на 443.
+    /// 162.159.198.x, 188.114.96.x) на UDP-порту туннеля 2408 и на 443.
     /// </summary>
+    /// <remarks>
+    /// Живая проверка 31.12: Version Negotiation прислали только края на 443
+    /// (162.159.198.2 и расширенный список ниже — первым же пакетом, медиана 5 мс),
+    /// порты 2408 — ни разу. Поэтому запасные на 443 стоят первыми и в
+    /// ограниченный список проб входят всегда (<see cref="Edges"/>).
+    /// </remarks>
     public static IReadOnlyList<IPEndPoint> DefaultEdges { get; } =
-        Endpoints("162.159.192.1:2408", "162.159.192.1:443", "162.159.198.2:2408", "162.159.198.2:443");
+        Endpoints(
+            "162.159.198.2:443", "162.159.192.1:443", "162.159.198.1:443", "162.159.198.4:443", "188.114.96.1:443",
+            "162.159.192.1:2408", "162.159.198.2:2408");
+
+    /// <summary>Сколько краёв из записей движка идут в пробу.</summary>
+    public const int MaxAssignedEdges = 4;
+
+    /// <summary>Всего краёв в пробу: назначенные движком плюс запасные.</summary>
+    public const int MaxEdges = 8;
 
     /// <summary>Пакет-пробник с зарезервированной версией 0x1a2a3a4a (RFC 8999) и случайными идентификаторами.</summary>
     public static byte[] VersionProbeDatagram()
@@ -125,20 +139,27 @@ public static class AetherUdpProbe
     {
         var edges = new List<IPEndPoint>();
 
+        // Края движка — первые (туннель будет ходить именно к ним), но не все: иначе
+        // запасные края на 443, которые отвечают живьём, не доходили до пробы.
         foreach (var raw in AetherIdentity.AssignedEndpoints(workDir ?? AetherIdentity.DefaultDir))
         {
+            if (edges.Count >= MaxAssignedEdges)
+                break;
+
             if (TryEndpoint(raw, out var endpoint) && !edges.Exists(e => e.Equals(endpoint)))
                 edges.Add(endpoint);
         }
 
         foreach (var endpoint in DefaultEdges)
         {
+            if (edges.Count >= MaxEdges)
+                break;
+
             if (!edges.Exists(e => e.Equals(endpoint)))
                 edges.Add(endpoint);
         }
 
-        // Порядок проб — ограничен: молчащая сеть платит по секунде за край.
-        return edges.Count > 6 ? [.. edges.Take(6)] : edges;
+        return edges;
     }
 
     /// <summary>

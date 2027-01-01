@@ -322,7 +322,7 @@ public sealed class AetherUdpProbeTests
         var edges = AetherUdpProbe.Edges(dir);
 
         Assert.Equal("162.159.192.7:2408", edges[0].ToString());
-        Assert.Equal(5, edges.Count);  // край из записи + четыре запасных, без повторов
+        Assert.Equal(8, edges.Count);  // край из записи + запасные, без повторов
 
         foreach (var fallback in AetherUdpProbe.DefaultEdges)
             Assert.Contains(fallback, edges);
@@ -337,16 +337,40 @@ public sealed class AetherUdpProbeTests
 
         var edges = AetherUdpProbe.Edges(dir);
 
-        Assert.Equal(4, edges.Count);
+        Assert.Equal(7, edges.Count);
         Assert.All(edges, edge => Assert.Equal(AddressFamily.InterNetwork, edge.AddressFamily));
+    }
+
+    [Fact]
+    public void Spare_443_edges_always_reach_the_probe()
+    {
+        // Восемь назначенных краёв на 2408 не должны вытеснить запасные на 443 —
+        // живьём отвечают только они.
+        var dir = TempDir();
+        Directory.CreateDirectory(dir);
+        // По записи движка на файл — как в runtime/aether.
+        foreach (var i in Enumerable.Range(1, 8))
+            File.WriteAllText(Path.Combine(dir, $"aether-{i}.toml"), $"assigned_endpoint = \"162.159.193.{i}:2408\"\n");
+
+        var edges = AetherUdpProbe.Edges(dir);
+
+        Assert.Equal(8, edges.Count);
+        Assert.Equal(4, edges.Count(e => e.Port == 443));
+        Assert.Equal(4, edges.Count(e => e.Port == 2408));
+        Assert.All(edges.Take(4), edge => Assert.Equal(2408, edge.Port));  // края движка — первыми
     }
 
     [Fact]
     public void Default_edges_are_the_warp_ranges()
     {
         Assert.Equal(
-            new[] { "162.159.192.1:2408", "162.159.192.1:443", "162.159.198.2:2408", "162.159.198.2:443" },
+            new[]
+            {
+                "162.159.198.2:443", "162.159.192.1:443", "162.159.198.1:443", "162.159.198.4:443", "188.114.96.1:443",
+                "162.159.192.1:2408", "162.159.198.2:2408"
+            },
             AetherUdpProbe.DefaultEdges.Select(edge => edge.ToString()));
+        Assert.Equal(5, AetherUdpProbe.DefaultEdges.Count(edge => edge.Port == 443));
     }
 
     // ── TCP-контроль: HTTPS-порт 443, а не UDP-порт 2408 ─────────────────
@@ -372,7 +396,9 @@ public sealed class AetherUdpProbeTests
     {
         var control = AetherUdpProbe.TcpControlEndpoints(AetherUdpProbe.DefaultEdges);
 
-        Assert.Equal(new[] { "162.159.192.1:443", "162.159.198.2:443" }, control.Select(endpoint => endpoint.ToString()));
+        Assert.Equal(
+            new[] { "162.159.198.2:443", "162.159.192.1:443", "162.159.198.1:443", "162.159.198.4:443", "188.114.96.1:443" },
+            control.Select(endpoint => endpoint.ToString()));
     }
 
     [Fact]
