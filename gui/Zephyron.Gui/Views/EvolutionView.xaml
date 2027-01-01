@@ -246,8 +246,8 @@
                                     <CheckBox x:Name="IslandCheck" Margin="0,2,0,6" Content="Островная модель (параллельные субпопуляции)" />
                                     <CheckBox x:Name="MemeticCheck" IsChecked="True" Margin="0,0,0,6" Content="Меметическая доводка (Hill-Climbing)" />
                                     <CheckBox x:Name="SynergyCheck" IsChecked="True" Margin="0,0,0,6" Content="Проверка синергии в связке (YouTube + Discord + Web)" />
-                                    <CheckBox x:Name="ZeroDowntimeCheck" IsChecked="True" Margin="0,0,0,6" Content="Zero-Downtime: не отключать интернет во время тестов"
-                                              ToolTip="Использует изолирующий фильтр WinDivert высокого приоритета. Основной обход и интернет не прерываются во время оценки." />
+                                    <CheckBox x:Name="ZeroDowntimeCheck" IsChecked="False" Margin="0,0,0,6" Content="Не отключать интернет во время замеров (менее точные замеры)"
+                                              ToolTip="Выключено (точно): на время замеров движок обхода останавливается, как в автоподборе, — каждый кандидат меряется один, и интернет на это время идёт напрямую.&#x0a;Включено (бытовые удобства): кандидат запускается рядом с работающим обходом; оба обрабатывают одни и те же пакеты, и оценка отвечает «работает» даже тому кандидату, который сам по себе сайт не открывает. Когда база уже всё открывает, отличить кандидатов почти невозможно — эволюция не находит улучшений." />
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -547,7 +547,7 @@
                                     <Button x:Name="ABTestButton" Style="{StaticResource Quiet}" Padding="12,8" Margin="0,0,6,0"
                                             Content="⚔️ A/B Тест" Click="OnRunABTest"
                                             ToolTip="Сравнить базовый и эволюционировавший пресеты в реальном бою" />
-                                    <Button Style="{StaticResource Ghost}" Padding="10,8" Margin="0,0,6,0" Content="📋 Скопировать" Click="OnCopyPresetContent"
+                                    <Button x:Name="CopyPresetButton" Style="{StaticResource Ghost}" Padding="10,8" Margin="0,0,6,0" Content="📋 Скопировать" Click="OnCopyPresetContent"
                                             ToolTip="Скопировать содержимое пресета в буфер обмена" />
                                     <Button Style="{StaticResource Ghost}" Padding="10,8" Margin="0,0,6,0" Content="🧬 Экспорт ДНК" Click="OnExportDna"
                                             ToolTip="Экспортировать геном пресета (.gene.json) для переноса или публикации" />

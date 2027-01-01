@@ -169,7 +169,7 @@ public sealed class EvolutionCacheHygieneTests
     }
 
     [Fact]
-    public void IsBetter_IgnoresLatencyNoiseButSeesRealGains()
+    public void IsBetter_IgnoresNoiseButSeesRealGains()
     {
         PresetIndividual Ind(double score, int passed, long latency) => new()
         {
@@ -187,7 +187,7 @@ public sealed class EvolutionCacheHygieneTests
 
         Assert.True(EvolutionComparison.IsBetter(Ind(0.80, 9, 400), baseline), "больше хостов — лучше при любом пинге");
         Assert.True(EvolutionComparison.IsBetter(Ind(0.85, 8, 120), baseline), "заметный прирост фитнеса");
-        Assert.True(EvolutionComparison.IsBetter(Ind(0.80, 8, 90), baseline), "пинг ниже на четверть");
+        Assert.False(EvolutionComparison.IsBetter(Ind(0.80, 8, 90), baseline), "пинг ниже на четверть сам по себе — не повод: он уже в фитнесе");
         Assert.False(EvolutionComparison.IsBetter(Ind(0.80, 8, 120), baseline), "ровно то же — не лучше");
         Assert.False(EvolutionComparison.IsBetter(new PresetIndividual { Genes = new Dictionary<string, PresetGene>() }, baseline), "неоценённая не лучше");
     }

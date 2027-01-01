@@ -64,7 +64,7 @@ public sealed class EvolutionEngine
         if (settings.IslandModelEnabled)
         {
             var winnerInd = await _islandModel.RunAsync(seedPresets, zapretRoot, settings, _probe, progress, ct, luaProviders);
-            return await FinalizeWinnerAsync(winnerInd, primaryPreset, settings, pool, outputDirectory, progress, rng, ct);
+            return await FinalizeWinnerAsync(winnerInd, null, primaryPreset, settings, pool, outputDirectory, progress, rng, ct);
         }
 
         // Экспресс-определение сигнатуры DPI ТСПУ (DPI Fingerprinting) на реальной сети
@@ -202,6 +202,7 @@ public sealed class EvolutionEngine
             ind.StreamingSpeedKBps = result.StreamingSpeedKBps;
             ind.LastHostOutcomes = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
             ind.LastHostDetails = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Detail);
+            ind.LastHostLatencies = result.HostResults.ToDictionary(k => k.Key, v => v.Value.LatencyMs);
         }
 
         _lastDetectedIsp ??= await IspIdentifier.ResolveCurrentIspAsync(ct);
@@ -242,6 +243,11 @@ public sealed class EvolutionEngine
         int engineFailures = 0;
         int launched = 0;
         int aborted = 0;
+
+        // База — первый родитель поколения 0; её оценка меряется в первом поколении вместе со всеми.
+        // При возобновлении сохранённая популяция базы не содержит — FinalizeWinnerAsync мерит её сам.
+        PresetIndividual? baseline = startGeneration == 0 && population.Count > 0 ? population[0] : null;
+        int stagnant = 0;
 
         for (int gen = startGeneration; gen < maxGen; gen++)
         {
@@ -353,8 +359,11 @@ public sealed class EvolutionEngine
 
             // Гарантия против деградации: особь принимается, только если она лучше —
             // с запасом на шум замера (см. EvolutionComparison).
+            var recordHolder = bestOverall;
             if (genBest is not null && (!bestOverall.HasValidFitness || EvolutionComparison.IsBetter(genBest, bestOverall)))
                 bestOverall = genBest;
+
+            stagnant = ReferenceEquals(recordHolder, bestOverall) ? stagnant + 1 : 0;
 
             // Промежуточный отчёт
             progress.Report(new EvolutionProgress
@@ -370,6 +379,10 @@ public sealed class EvolutionEngine
                 Phase = $"Поколение {gen + 1}/{maxGen}: Селекция и эволюционный отбор" + (cacheHits > 0 ? $" (оценок из кэша: {cacheHits})" : ""),
                 CacheHits = cacheHits,
                 DiskCacheHits = diskHits,
+                BaselineIndividual = baseline,
+                BaselineFitness = baseline is { HasValidFitness: true } ? baseline.FitnessScore : null,
+                BestHostDetails = bestOverall.LastHostDetails,
+                BestHostLatencies = bestOverall.LastHostLatencies,
             });
 
             // Сохраняем состояние на диск и персистентный кэш геномов
@@ -395,9 +408,31 @@ public sealed class EvolutionEngine
                 await _store.SaveGenomeCacheAsync(ispAsn, cacheEntries, ct: ct);
             }
 
-            // Критерий останова: достижение целевой приспособленности или мягкая остановка пользователем
+            // Критерий останова: достижение целевой приспособленности, мягкая остановка пользователем
+            // или стагнация — столько поколений подряд рекорд не рос.
             if (softStopToken.IsCancellationRequested || (bestOverall.HasValidFitness && bestOverall.FitnessScore >= settings.ConvergeThreshold))
                 break;
+
+            if (settings.StagnationLimit > 0 && stagnant >= settings.StagnationLimit && bestOverall.HasValidFitness)
+            {
+                progress.Report(new EvolutionProgress
+                {
+                    Generation = gen + 1,
+                    MaxGenerations = maxGen,
+                    BestFitness = bestOverall.FitnessScore,
+                    BestPassed = bestOverall.ProbesPassed,
+                    BestTotal = bestOverall.ProbesTotal,
+                    BestLatencyMs = bestOverall.AvgLatencyMs,
+                    BestHostResults = bestOverall.LastHostOutcomes,
+                    BestHostDetails = bestOverall.LastHostDetails,
+                BestHostLatencies = bestOverall.LastHostLatencies,
+                    BestPresetName = basePreset.Name,
+                    BaselineIndividual = baseline,
+                    BaselineFitness = baseline is { HasValidFitness: true } ? baseline.FitnessScore : null,
+                    Phase = $"Поколение {gen + 1}/{maxGen}: рекорд не растёт уже {stagnant} поколений — дальнейший поиск бессмыслен, останавливаемся."
+                });
+                break;
+            }
 
             // Формирование следующего поколения:
             // bestOverall ВСЕГДА гарантированно сохраняется в элите нового поколения (Golden Seed)
@@ -431,11 +466,12 @@ public sealed class EvolutionEngine
             population = nextGeneration;
         }
 
-        return await FinalizeWinnerAsync(bestOverall, basePreset, settings, pool, outputDirectory, progress, rng, ct);
+        return await FinalizeWinnerAsync(bestOverall, baseline, basePreset, settings, pool, outputDirectory, progress, rng, ct);
     }
 
     private async Task<(PresetIndividual Winner, string ExportPath)> FinalizeWinnerAsync(
         PresetIndividual bestOverall,
+        PresetIndividual? baseline,
         ZapretPreset basePreset,
         EvolutionSettings settings,
         GenePool pool,
@@ -481,6 +517,44 @@ public sealed class EvolutionEngine
             }
         }
 
+        // 2. Сверка с базой: победитель обязан быть подтверждённо лучше пресета, с которого начали.
+        //    Одна пара замеров — шум (скорость и пинг гуляют), поэтому обоих мерим ещё раз и
+        //    сравниваем средние; не лучше — так и говорим, и файл «Evolved» не создаём.
+        var comparison = await CompareWithBaselineAsync(winner, baseline, basePreset, settings, progress, ct);
+        bool? improved = comparison?.Improved;
+
+        if (comparison is { Improved: false })
+        {
+            var kept = comparison.Baseline;
+            progress.Report(new EvolutionProgress
+            {
+                Generation = settings.MaxGenerations,
+                MaxGenerations = settings.MaxGenerations,
+                BestFitness = kept.FitnessScore,
+                BestPassed = kept.ProbesPassed,
+                BestTotal = kept.ProbesTotal,
+                BestLatencyMs = kept.AvgLatencyMs,
+                BestHostResults = kept.LastHostOutcomes,
+                BestHostDetails = kept.LastHostDetails,
+                BestHostLatencies = kept.LastHostLatencies,
+                BestPresetName = basePreset.Name,
+                BaselineIndividual = kept,
+                BaselineFitness = kept.FitnessScore,
+                Improved = false,
+                Phase = comparison.Verdict,
+                IsComplete = true,
+                WinnerExportPath = basePreset.FilePath,
+                WinnerIndividual = kept,
+                DiffEntries = [],
+                DetectedIsp = _lastDetectedIsp,
+                DetectedDpiProfile = _lastDetectedDpiProfile
+            });
+
+            return (kept, basePreset.FilePath);
+        }
+
+        var finalBaseline = comparison?.Baseline ?? baseline;
+
         // 2. Комплексная проверка связки сервисов (Cross-Service Synergy Verification)
         string? synergyReport = null;
         if (settings.EnableSynergyVerification)
@@ -494,7 +568,12 @@ public sealed class EvolutionEngine
                 BestTotal = winner.ProbesTotal,
                 BestLatencyMs = winner.AvgLatencyMs,
                 BestHostResults = winner.LastHostOutcomes,
+                BestHostDetails = winner.LastHostDetails,
+                BestHostLatencies = winner.LastHostLatencies,
                 BestPresetName = basePreset.Name,
+                BaselineIndividual = finalBaseline,
+                BaselineFitness = finalBaseline is { HasValidFitness: true } ? finalBaseline.FitnessScore : null,
+                Improved = improved,
                 Phase = "Проверка стратегии в связке сервисов (YouTube + Discord + Twitch)..."
             });
 
@@ -515,7 +594,11 @@ public sealed class EvolutionEngine
             BestTotal = winner.ProbesTotal,
             BestLatencyMs = winner.AvgLatencyMs,
             BestHostResults = winner.LastHostOutcomes,
+            BestHostDetails = winner.LastHostDetails,
             BestPresetName = basePreset.Name,
+            BaselineIndividual = finalBaseline,
+            BaselineFitness = finalBaseline is { HasValidFitness: true } ? finalBaseline.FitnessScore : null,
+            Improved = improved,
             Phase = "Сертификация качества: стресс-тест в 3 раундах и проверка winws2 --dry-run..."
         });
 
@@ -546,11 +629,129 @@ public sealed class EvolutionEngine
             DiffEntries = diffEntries,
             WinnerIndividual = winner,
             Certificate = certificate,
+            BestHostDetails = winner.LastHostDetails,
+            BestHostLatencies = winner.LastHostLatencies,
+            BaselineIndividual = finalBaseline,
+            BaselineFitness = finalBaseline is { HasValidFitness: true } ? finalBaseline.FitnessScore : null,
+            Improved = improved,
             DetectedIsp = _lastDetectedIsp,
             DetectedDpiProfile = _lastDetectedDpiProfile
         });
 
         return (winner, exportPath);
+    }
+
+    private sealed record BaselineComparison(bool Improved, PresetIndividual Baseline, string Verdict);
+
+    /// <summary>
+    /// Победитель против базового пресета, по двум замерам каждого.
+    /// </summary>
+    /// <returns><c>null</c> — базу измерить не удалось (движок не поднялся), сравнивать не с чем.</returns>
+    private async Task<BaselineComparison?> CompareWithBaselineAsync(
+        PresetIndividual winner,
+        PresetIndividual? baseline,
+        ZapretPreset basePreset,
+        EvolutionSettings settings,
+        IProgress<EvolutionProgress> progress,
+        CancellationToken ct)
+    {
+        var sameGenome = baseline is not null && baseline.GetGenomeSignature() == winner.GetGenomeSignature();
+
+        // Нечего подтверждать: победитель и есть база, или она не измерена и её замер не удался.
+        if (baseline is null)
+        {
+            progress.Report(new EvolutionProgress
+            {
+                Phase = "Замер базового пресета — точки отсчёта...",
+                BestPresetName = basePreset.Name
+            });
+
+            baseline = PresetIndividual.FromPreset(basePreset);
+            var first = await _probe.EvaluateAsync(baseline, basePreset, settings, ct);
+
+            if (first.EngineFailed)
+                return null;
+
+            ApplyMeasured(baseline, first);
+        }
+
+        if (sameGenome || !baseline.HasValidFitness)
+        {
+            return new BaselineComparison(
+                false,
+                baseline,
+                baseline.ProbesPassed == 0 && baseline.ProbesTotal > 0
+                    ? "Улучшений не найдено: ни базовый пресет, ни его мутанты не открыли ни одного целевого сайта. Проверьте, что выбранные сайты заблокированы без обхода, и что движок запускается."
+                    : "Улучшений не найдено: базовый пресет уже лучшее, что нашлось на этой сети. Файл «Evolved» не создавался — применять нечего.");
+        }
+
+        // Второй замер обоих: среднее двух гасит шум одного.
+        var winnerCopy = PresetIndividual.FromGenome(winner);
+        var baselineCopy = PresetIndividual.FromGenome(baseline);
+
+        var second = await Task.WhenAll(new[]
+        {
+            MeasureAsync(winnerCopy, basePreset, settings, ct),
+            MeasureAsync(baselineCopy, basePreset, settings, ct)
+        });
+
+        if (second.Any(r => r is null || r.EngineFailed))
+            return null;
+
+        var winnerAverage = PresetIndividual.Averaged(winner, winnerCopy);
+        var baselineAverage = PresetIndividual.Averaged(baseline, baselineCopy);
+
+        bool better = EvolutionComparison.IsBetter(winnerAverage, baselineAverage);
+        string verdict = better
+            ? $"Победитель подтверждён вторым замером: {winnerAverage.ProbesPassed}/{winnerAverage.ProbesTotal} хостов, фитнес {winnerAverage.FitnessScore:P0} против {baselineAverage.ProbesPassed}/{baselineAverage.ProbesTotal} и {baselineAverage.FitnessScore:P0} у базы."
+            : "Второй замер не подтвердил превосходства: разница с базой в пределах шума. Файл «Evolved» не создавался — применять нечего.";
+
+        progress.Report(new EvolutionProgress
+        {
+            Phase = verdict,
+            BestPresetName = basePreset.Name,
+            BaselineIndividual = baselineAverage,
+            BaselineFitness = baselineAverage.FitnessScore,
+            BestFitness = winnerAverage.FitnessScore,
+            BestPassed = winnerAverage.ProbesPassed,
+            BestTotal = winnerAverage.ProbesTotal,
+            BestLatencyMs = winnerAverage.AvgLatencyMs,
+            BestHostResults = winnerAverage.LastHostOutcomes,
+            BestHostDetails = winnerAverage.LastHostDetails,
+            BestHostLatencies = winnerAverage.LastHostLatencies,
+        });
+
+        return new BaselineComparison(better, baselineAverage, verdict);
+    }
+
+    private async Task<FitnessResult?> MeasureAsync(PresetIndividual individual, ZapretPreset preset, EvolutionSettings settings, CancellationToken ct)
+    {
+        var result = await _probe.EvaluateAsync(individual, preset, settings, ct);
+
+        if (result.EngineFailed)
+            return null;
+
+        individual.FitnessScore = result.Score;
+        individual.ProbesPassed = result.Passed;
+        individual.ProbesTotal = result.Total;
+        individual.AvgLatencyMs = result.AvgLatencyMs;
+        individual.StreamingSpeedKBps = result.StreamingSpeedKBps;
+        individual.LastHostOutcomes = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
+        individual.LastHostDetails = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Detail);
+        individual.LastHostLatencies = result.HostResults.ToDictionary(k => k.Key, v => v.Value.LatencyMs);
+        return result;
+    }
+
+    private static void ApplyMeasured(PresetIndividual individual, FitnessResult result)
+    {
+        individual.FitnessScore = result.Score;
+        individual.ProbesPassed = result.Passed;
+        individual.ProbesTotal = result.Total;
+        individual.AvgLatencyMs = result.AvgLatencyMs;
+        individual.StreamingSpeedKBps = result.StreamingSpeedKBps;
+        individual.LastHostOutcomes = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Success);
+        individual.LastHostDetails = result.HostResults.ToDictionary(k => k.Key, v => v.Value.Detail);
+        individual.LastHostLatencies = result.HostResults.ToDictionary(k => k.Key, v => v.Value.LatencyMs);
     }
 
     private static void SeedFromJournal(List<PresetIndividual> population, ZapretPreset basePreset)

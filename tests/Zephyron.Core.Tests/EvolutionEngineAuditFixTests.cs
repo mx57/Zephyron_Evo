@@ -370,7 +370,8 @@ public sealed class EvolutionEngineAuditFixTests
 
             Assert.True(winner.HasValidFitness);
             Assert.True(winner.FitnessScore >= 0.90);
-            Assert.True(File.Exists(exportPath));
+            // Проба отвечает всем одинаково — лучше базы никого нет, и файл «Evolved» не создаётся.
+            Assert.Equal(basePreset.FilePath, exportPath);
             Assert.True(fakeProbe.EvaluationCount <= 10, "FastSprintMode should cap evaluations per generation");
         }
         finally

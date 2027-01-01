@@ -24,16 +24,16 @@ public static class EvolutionComparison
     /// </summary>
     public const double ScoreMargin = 0.02;
 
-    /// <summary>Пинг должен упасть хотя бы на эту долю…</summary>
-    public const double LatencyGainShare = 0.10;
-
-    /// <summary>…и не меньше чем на столько миллисекунд.</summary>
-    public const long MinimumLatencyGainMs = 15;
-
     /// <summary>
     /// Особь <paramref name="a"/> лучше <paramref name="b"/>: больше пробитых хостов;
-    /// при равенстве — фитнес выше с запасом; при равном фитнесе — заметно ниже пинг.
+    /// при равенстве — фитнес выше с запасом.
     /// </summary>
+    /// <remarks>
+    /// Пинг отдельным признаком не служит: он уже входит в фитнес (с весом 0,10), а сам по
+    /// себе гуляет на десятки миллисекунд от замера к замеру — DNS, загрузка канала, чужие
+    /// потоки. Заметно сдвинуть фитнес он может, лишь изменившись на сотни миллисекунд,
+    /// и это уже не шум.
+    /// </remarks>
     public static bool IsBetter(PresetIndividual a, PresetIndividual b)
     {
         if (!a.HasValidFitness)
@@ -45,11 +45,7 @@ public static class EvolutionComparison
         if (a.ProbesPassed != b.ProbesPassed)
             return a.ProbesPassed > b.ProbesPassed;
 
-        if (Math.Abs(a.FitnessScore - b.FitnessScore) > ScoreMargin)
-            return a.FitnessScore > b.FitnessScore;
-
-        return a.AvgLatencyMs + MinimumLatencyGainMs <= b.AvgLatencyMs
-            && a.AvgLatencyMs <= b.AvgLatencyMs * (1.0 - LatencyGainShare);
+        return a.FitnessScore > b.FitnessScore + ScoreMargin;
     }
 
     /// <summary>

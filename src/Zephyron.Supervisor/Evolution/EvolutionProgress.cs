@@ -38,4 +38,19 @@ public sealed record EvolutionProgress
 
     /// <summary>Что отсеяно из пула и почему — приём без модуля или образец без объявления.</summary>
     public IReadOnlyList<string> PoolRejections { get; init; } = [];
+
+    /// <summary>Оценка базового пресета (поколение 0) — точка отсчёта прироста.</summary>
+    public Zapret.Evolution.PresetIndividual? BaselineIndividual { get; init; }
+
+    /// <summary>Победитель подтверждённо лучше базы; <c>null</c> — база не измерена, сравнивать не с чем.</summary>
+    public bool? Improved { get; init; }
+
+    /// <summary>Детали проб лучшей особи по хостам (чем кончилось словами движка).</summary>
+    public IReadOnlyDictionary<string, string> BestHostDetails { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Задержка проб лучшей особи по хостам, мс.</summary>
+    public IReadOnlyDictionary<string, long> BestHostLatencies { get; init; } = new Dictionary<string, long>();
+
+    /// <summary>Фитнес базового пресета; <c>null</c> — база ещё не измерена.</summary>
+    public double? BaselineFitness { get; init; }
 }

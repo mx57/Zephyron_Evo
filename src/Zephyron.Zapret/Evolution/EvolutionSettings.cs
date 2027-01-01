@@ -36,6 +36,15 @@ public sealed class EvolutionSettings
     /// <summary>Порог схождения (остановка при достижении фитнес-балла).</summary>
     public double ConvergeThreshold { get; set; } = 0.92;
 
+    /// <summary>
+    /// Остановка после стольких поколений подряд без улучшения рекорда; 0 — не останавливать.
+    /// </summary>
+    /// <remarks>
+    /// Когда базовый пресет уже открывает всё, популяция сходится к нему за два-три
+    /// поколения, а остальные пятнадцать лишь переживают клоны — по минуте на поколение.
+    /// </remarks>
+    public int StagnationLimit { get; set; } = 6;
+
     /// <summary>Базовая вероятность мутации гена секции (0.0..1.0).</summary>
     public double MutationRate { get; set; } = 0.15;
 

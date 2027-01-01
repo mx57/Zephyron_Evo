@@ -271,6 +271,7 @@ public partial class EvolutionView : UserControl
     private double _initialBaseFitness = 0.0;
     private int _lastLoggedGen = -1;
     private bool _poolReported;
+    private EvolutionProgress? _finalProgress;
     private EvolutionSentinel? _sentinel;
     private DegradationReport? _currentDegradation;
     private IspProfile? _lastDetectedIsp;
@@ -877,6 +878,7 @@ public partial class EvolutionView : UserControl
         ResumeEvolutionButton.IsEnabled = false;
         StopEvolutionButton.IsEnabled = true;
         BenchmarkAllButton.IsEnabled = false;
+        _finalProgress = null;
         ExportCard.Visibility = Visibility.Collapsed;
         QualityCertCard.Visibility = Visibility.Collapsed;
         TrialRunCard.Visibility = Visibility.Collapsed;
@@ -939,17 +941,40 @@ public partial class EvolutionView : UserControl
 
             _lastExportedFile = result.ExportPath;
             _lastWinner = result.Winner;
+            ABTestResultCard.Visibility = Visibility.Collapsed;
+            ExportCard.Visibility = Visibility.Visible;
+
+            if (_finalProgress?.Improved == false)
+            {
+                // Лучше базы никого не нашлось: файла «Evolved» нет, применять нечего — и мы это говорим,
+                // а не предлагаем «применить» копию исходного пресета под новым именем.
+                ApplyButton.Visibility = Visibility.Collapsed;
+                TrialButton.Visibility = Visibility.Collapsed;
+                ABTestButton.Visibility = Visibility.Collapsed;
+                CopyPresetButton.Visibility = Visibility.Collapsed;
+                ApplyButton.IsEnabled = false;
+                ExportPathText.Text = "Файл «Evolved» не создавался: лучший результат показывает исходный пресет.";
+                PhaseText.Text = _finalProgress.Phase;
+                AppendLog(_finalProgress.Phase, Brushes.Orange);
+                return;
+            }
+
+            ApplyButton.Visibility = Visibility.Visible;
+            TrialButton.Visibility = Visibility.Visible;
+            ABTestButton.Visibility = Visibility.Visible;
+            CopyPresetButton.Visibility = Visibility.Visible;
             var evolvedStem = Path.GetFileNameWithoutExtension(result.ExportPath);
             ExportPathText.Text = $"Файл: {Path.GetFileName(result.ExportPath)}";
             ApplyButton.IsEnabled = true;
             ApplyButton.Content = "🚀 Применить пресет";
-            ABTestResultCard.Visibility = Visibility.Collapsed;
-            ExportCard.Visibility = Visibility.Visible;
             PhaseText.Text = "🎉 Эволюция успешно завершена!";
 
             ReloadPresetsFromDisk(selectPresetName: evolvedStem);
 
-            AppendLog($"🎉 Эволюция триумфально завершена! Победитель: {result.Winner.Genes.Count} секций, фитнес {result.Winner.FitnessScore:P0}", Brushes.LimeGreen);
+            var gainText = _finalProgress?.BaselineFitness is { } b
+                ? $" База: {b:P0} ({_finalProgress.BaselineIndividual?.ProbesPassed}/{_finalProgress.BaselineIndividual?.ProbesTotal} хостов) → победитель: {result.Winner.FitnessScore:P0} ({result.Winner.ProbesPassed}/{result.Winner.ProbesTotal})."
+                : "";
+            AppendLog($"🎉 Эволюция завершена! Победитель: {result.Winner.Genes.Count} секций, фитнес {result.Winner.FitnessScore:P0}.{gainText}", Brushes.LimeGreen);
             AppendLog($"🧬 Пресет «{evolvedStem}» сохранён и добавлен в список для дальнейшей эволюции!", Brushes.LimeGreen);
         }
         catch (OperationCanceledException)
@@ -994,13 +1019,26 @@ public partial class EvolutionView : UserControl
             BestLatencyText.Text = $"{prog.BestLatencyMs} мс";
             GenerationsDoneText.Text = $"{prog.Generation} / {prog.MaxGenerations}";
 
-            if (_initialBaseFitness <= 0.001 && prog.BestFitness > 0)
+            // Прирост — от измеренной базы, а не от первой попавшейся оценки.
+            if (prog.BaselineFitness is { } baseFitness)
+            {
+                _initialBaseFitness = baseFitness;
+            }
+            else if (_initialBaseFitness <= 0.001 && prog.BestFitness > 0)
             {
                 _initialBaseFitness = prog.BestFitness;
             }
 
             double gain = prog.BestFitness - _initialBaseFitness;
-            FitnessGainText.Text = gain >= 0 ? $"+{gain:P0}" : $"{gain:P0}";
+            FitnessGainText.Text = (gain >= 0 ? "+" : "") + $"{gain:P0}";
+            FitnessGainText.ToolTip = _initialBaseFitness > 0
+                ? $"Базовый пресет: {_initialBaseFitness:P0}, лучший найденный: {prog.BestFitness:P0}. Прирост меньше пары процентов — в пределах шума замера."
+                : null;
+
+            if (prog.IsComplete)
+            {
+                _finalProgress = prog;
+            }
 
             if (!string.IsNullOrEmpty(prog.SynergyReport))
             {
@@ -1104,16 +1142,22 @@ public partial class EvolutionView : UserControl
                 }
             }
 
-            // Обновляем детальные строки сетевых проб
+            // Обновляем детальные строки сетевых проб: свой пинг и свои слова движка по каждому хосту,
+            // а не средний пинг и заготовку «таймаут или сброс».
             _probeRows.Clear();
             foreach (var (host, success) in prog.BestHostResults)
             {
+                prog.BestHostLatencies.TryGetValue(host, out long latency);
+                prog.BestHostDetails.TryGetValue(host, out var detail);
+
                 _probeRows.Add(new ProbeRowUi(
                     Host: host,
-                    Status: success ? "✔ Доступен" : "✖ Заблокирован",
+                    Status: success ? "✔ Доступен" : "✖ Не открывается",
                     StatusColor: success ? Brushes.LimeGreen : Brushes.OrangeRed,
-                    Latency: success ? $"{prog.BestLatencyMs} мс" : "—",
-                    Detail: success ? "TLS-рукопожатие успешно, фильтр пройден" : "Таймаут или сброс соединения (RST)"
+                    Latency: success && latency > 0 ? $"{latency} мс" : "—",
+                    Detail: string.IsNullOrWhiteSpace(detail)
+                        ? (success ? "фильтр пройден" : "не дождались ответа")
+                        : detail
                 ));
             }
         });

@@ -38,6 +38,9 @@ public sealed class PresetIndividual
     /// <summary>Детали последних проб по хостам: хост -> текст ошибки/результата (для направленной мутации).</summary>
     public IReadOnlyDictionary<string, string> LastHostDetails { get; set; } = new Dictionary<string, string>();
 
+    /// <summary>Задержка последней пробы по хостам, мс.</summary>
+    public IReadOnlyDictionary<string, long> LastHostLatencies { get; set; } = new Dictionary<string, long>();
+
     /// <summary>Родитель A (для кроссовера).</summary>
     public Guid? ParentA { get; init; }
 
@@ -129,6 +132,37 @@ public sealed class PresetIndividual
             Sections = sections,
         };
     }
+
+    /// <summary>
+    /// Копия особи с тем же геномом и без оценок — для повторного замера.
+    /// </summary>
+    public static PresetIndividual FromGenome(PresetIndividual source) => new()
+    {
+        GenerationNumber = source.GenerationNumber,
+        Genes = new Dictionary<string, PresetGene>(source.Genes, StringComparer.OrdinalIgnoreCase),
+        ParentA = source.ParentA,
+        ParentB = source.ParentB
+    };
+
+    /// <summary>
+    /// Особь со средним двух замеров; пробитые хосты — по худшему из двух (консервативно).
+    /// </summary>
+    public static PresetIndividual Averaged(PresetIndividual first, PresetIndividual second) => new()
+    {
+        Id = first.Id,
+        GenerationNumber = first.GenerationNumber,
+        Genes = first.Genes,
+        FitnessScore = (first.FitnessScore + second.FitnessScore) / 2,
+        ProbesPassed = Math.Min(first.ProbesPassed, second.ProbesPassed),
+        ProbesTotal = Math.Max(first.ProbesTotal, second.ProbesTotal),
+        AvgLatencyMs = (first.AvgLatencyMs + second.AvgLatencyMs) / 2,
+        StreamingSpeedKBps = Math.Max(first.StreamingSpeedKBps, second.StreamingSpeedKBps),
+        LastHostOutcomes = first.LastHostOutcomes,
+        LastHostDetails = first.LastHostDetails,
+        LastHostLatencies = first.LastHostLatencies,
+        ParentA = first.ParentA,
+        ParentB = first.ParentB
+    };
 
     /// <summary>
     /// Ключ секции в геноме: её имя; у повторённых имён — с порядковым номером (<c>#2</c>, <c>#3</c>…).
