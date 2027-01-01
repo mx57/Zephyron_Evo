@@ -11,8 +11,8 @@ public sealed record PresetGene
     /// <summary>Порты <c>--filter-udp</c>; <c>null</c> — ключ не добавляется.</summary>
     public string? UdpPorts { get; init; }
 
-    /// <summary>Значение <c>--out-range</c>.</summary>
-    public string OutRange { get; init; } = "-d8";
+    /// <summary>Значение <c>--out-range</c>; <c>null</c> — ключа в секции нет, и он не добавляется.</summary>
+    public string? OutRange { get; init; }
 
     /// <summary>Шаги <c>--lua-desync</c> по порядку, без ключа.</summary>
     public IReadOnlyList<string> DesyncSteps { get; init; } = [];
@@ -20,26 +20,25 @@ public sealed record PresetGene
     /// <summary>Имена блобов <c>--blob</c> по порядку, без ключа.</summary>
     public IReadOnlyList<string> BlobRefs { get; init; } = [];
 
-    /// <summary>Путь к файлу <c>--ipset</c>; <c>null</c> — ключ не добавляется.</summary>
+    /// <summary>Последний путь <c>--ipset</c> секции — справочно: списки адресов не мутируют.</summary>
     public string? IpSetPath { get; init; }
 
-    /// <summary>Значение <c>--payload</c>.</summary>
-    public string Payload { get; init; } = "tls_client_hello,http_req";
-
-    /// <summary>Число повторов для <c>send:repeats=N</c>.</summary>
-    public int Repeats { get; init; } = 1;
+    /// <summary>
+    /// Последнее значение <c>--payload</c> секции — справочно: ключ позиционный и
+    /// командную строку не меняет (см. <see cref="PresetIndividual.RebuildSectionArguments"/>).
+    /// </summary>
+    public string? Payload { get; init; }
 
     /// <summary>
     /// Разбирает секцию пресета в ген.
     /// </summary>
     public static PresetGene FromSection(ZapretSection section)
     {
-        string outRange = "-d8";
+        string? outRange = null;
         string? udpPorts = null;
         string? tcpPorts = null;
         string? ipSetPath = null;
-        string payload = "tls_client_hello,http_req";
-        int repeats = 1;
+        string? payload = null;
 
         foreach (var arg in section.RawArguments)
         {
@@ -75,36 +74,18 @@ public sealed record PresetGene
             }
         }
 
-        // Если в исходной секции не было ни tcp, ни udp — считаем по умолчанию TCP
-        if (tcpPorts is null && udpPorts is null)
-            tcpPorts = "80,443-65535";
-
-        var steps = section.DesyncRecipes.ToList();
-        foreach (var step in steps)
-        {
-            var part = step.Split(':', StringSplitOptions.TrimEntries);
-            foreach (var kv in part)
-            {
-                if (kv.StartsWith("repeats=", StringComparison.OrdinalIgnoreCase)
-                    && int.TryParse(kv["repeats=".Length..], out int r)
-                    && r >= 1)
-                {
-                    repeats = r;
-                    break;
-                }
-            }
-        }
-
+        // Секции без фильтров ловят всё, что пропустил --wf-*; дописанный ей
+        // --filter-tcp=80,443-65535 сузил бы охват (QUIC и порты вне списка выпали),
+        // и даже немутант отличался бы от пресета человека. Оба null — ключей нет.
         return new PresetGene
         {
             TcpPorts = tcpPorts,
             UdpPorts = udpPorts,
             OutRange = outRange,
-            DesyncSteps = steps,
+            DesyncSteps = section.DesyncRecipes.ToList(),
             BlobRefs = [],
             IpSetPath = ipSetPath,
             Payload = payload,
-            Repeats = repeats,
         };
     }
 
@@ -314,11 +295,42 @@ public sealed record PresetGene
         }
     }
 
+    /// <summary>
+    /// Мутация числа повторов: шаг с <c>repeats=N</c> меняет его на единицу.
+    /// </summary>
+    /// <remarks>
+    /// Прежде повторы жили отдельным геном, которого командная строка не видела:
+    /// особь с «другими» повторами запускалась той же строкой, что и родитель, —
+    /// сигнатуры расходились, кэш промахивался, и часть популяции была клонами.
+    /// </remarks>
     private PresetGene MutateRepeats(Random rng)
     {
+        var carriers = Enumerable.Range(0, DesyncSteps.Count)
+            .Where(i => DesyncSteps[i].Contains("repeats=", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        if (carriers.Count == 0)
+            return this;
+
+        int index = carriers[rng.Next(carriers.Count)];
+        string step = DesyncSteps[index];
+        int current = 1;
+
+        foreach (var part in step.Split(':', StringSplitOptions.TrimEntries))
+        {
+            if (part.StartsWith("repeats=", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(part["repeats=".Length..], out int parsed))
+            {
+                current = parsed;
+                break;
+            }
+        }
+
         int delta = rng.Next(2) == 0 ? -1 : 1;
-        int next = Math.Clamp(Repeats + delta, 1, 5);
-        return this with { Repeats = next };
+        int next = Math.Clamp(current + delta, 1, 12);
+        var steps = DesyncSteps.ToList();
+        steps[index] = ReplaceParam(step, "repeats", next.ToString());
+        return this with { DesyncSteps = steps };
     }
 
     private static string ReplaceParam(string step, string paramName, string newValue)
@@ -350,7 +362,6 @@ public sealed record PresetGene
             BlobRefs    = rng.Next(2) == 0 ? a.BlobRefs    : b.BlobRefs,
             IpSetPath   = rng.Next(2) == 0 ? a.IpSetPath   : b.IpSetPath,
             Payload     = rng.Next(2) == 0 ? a.Payload     : b.Payload,
-            Repeats     = rng.Next(2) == 0 ? a.Repeats     : b.Repeats,
         };
     }
 
@@ -358,5 +369,5 @@ public sealed record PresetGene
     /// Возвращает детерминированную строку-сигнатуру гена для кэширования фитнеса.
     /// </summary>
     public string GetSignature() =>
-        $"{TcpPorts}|{UdpPorts}|{OutRange}|{Payload}|{Repeats}|{IpSetPath}|{string.Join(';', DesyncSteps)}";
+        $"{TcpPorts}|{UdpPorts}|{OutRange}|{string.Join(';', DesyncSteps)}";
 }

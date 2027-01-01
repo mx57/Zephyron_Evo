@@ -34,8 +34,10 @@ public static class PresetDiffInspector
     {
         var entries = new List<PresetDiffEntry>();
 
-        foreach (var section in basePreset.Sections)
+        for (int i = 0; i < basePreset.Sections.Count; i++)
         {
+            var section = basePreset.Sections[i];
+
             if (section.IsPassThrough)
                 continue;
 
@@ -48,7 +50,7 @@ public static class PresetDiffInspector
             string newSteps = oldSteps;
             PresetGene? origGene = null;
             PresetGene? winGene = null;
-            if (winner.Genes.TryGetValue(section.Name, out var gene))
+            if (winner.Genes.TryGetValue(PresetIndividual.GeneKey(basePreset, i), out var gene))
             {
                 winGene = gene;
                 origGene = PresetGene.FromSection(section);
@@ -156,10 +158,6 @@ public static class PresetDiffInspector
             changes.Add($"tcp: {orig.TcpPorts ?? "нет"} → {win.TcpPorts ?? "нет"}");
         if (!string.Equals(orig.UdpPorts, win.UdpPorts, StringComparison.OrdinalIgnoreCase))
             changes.Add($"udp: {orig.UdpPorts ?? "нет"} → {win.UdpPorts ?? "нет"}");
-        if (!string.Equals(orig.Payload, win.Payload, StringComparison.OrdinalIgnoreCase))
-            changes.Add($"payload: {orig.Payload} → {win.Payload}");
-        if (orig.Repeats != win.Repeats)
-            changes.Add($"repeats: {orig.Repeats} → {win.Repeats}");
 
         return changes;
     }

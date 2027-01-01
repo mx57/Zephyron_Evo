@@ -68,12 +68,14 @@ public sealed class PresetIndividual
     {
         var genes = new Dictionary<string, PresetGene>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var section in preset.ActiveSections)
+        for (int i = 0; i < preset.Sections.Count; i++)
         {
-            if (string.IsNullOrWhiteSpace(section.Name))
+            var section = preset.Sections[i];
+
+            if (section.IsPassThrough || string.IsNullOrWhiteSpace(section.Name))
                 continue;
 
-            genes[section.Name] = PresetGene.FromSection(section);
+            genes[GeneKey(preset, i)] = PresetGene.FromSection(section);
         }
 
         return new PresetIndividual
@@ -90,9 +92,11 @@ public sealed class PresetIndividual
     {
         var sections = new List<ZapretSection>();
 
-        foreach (var original in template.Sections)
+        for (int i = 0; i < template.Sections.Count; i++)
         {
-            if (original.IsPassThrough || !Genes.TryGetValue(original.Name, out var gene))
+            var original = template.Sections[i];
+
+            if (original.IsPassThrough || !Genes.TryGetValue(GeneKey(template, i), out var gene))
             {
                 sections.Add(original);
                 continue;
@@ -105,7 +109,7 @@ public sealed class PresetIndividual
                 Name = original.Name,
                 HostListPaths = original.HostListPaths,
                 InlineDomains = original.InlineDomains,
-                IpSetPaths = gene.IpSetPath != null ? [gene.IpSetPath] : original.IpSetPaths,
+                IpSetPaths = original.IpSetPaths,
                 DesyncRecipes = gene.DesyncSteps,
                 IsPassThrough = false,
                 RawArguments = rawArgs,
@@ -127,6 +131,28 @@ public sealed class PresetIndividual
     }
 
     /// <summary>
+    /// Ключ секции в геноме: её имя; у повторённых имён — с порядковым номером (<c>#2</c>, <c>#3</c>…).
+    /// </summary>
+    /// <remarks>
+    /// Имена в пресете повторяются: в «Ultimate Main Riot + Valorant» две секции
+    /// «Discord · сайт и приложение» с разными портами и рецептами. Геном, ключом которого было имя,
+    /// применял ген последней к обеим — и первая секция менялась без всякой мутации.
+    /// </remarks>
+    public static string GeneKey(ZapretPreset preset, int sectionIndex)
+    {
+        var name = preset.Sections[sectionIndex].Name;
+        int occurrence = 1;
+
+        for (int i = 0; i < sectionIndex; i++)
+        {
+            if (string.Equals(preset.Sections[i].Name, name, StringComparison.OrdinalIgnoreCase))
+                occurrence++;
+        }
+
+        return occurrence == 1 ? name : $"{name}#{occurrence}";
+    }
+
+    /// <summary>
     /// Гармонизирует аргументы секции, обновляя мутированные гены и сохраняя кастомные фильтры.
     /// </summary>
     public static List<string> RebuildSectionArguments(ZapretSection original, PresetGene gene)
@@ -135,69 +161,82 @@ public sealed class PresetIndividual
         bool handledOutRange = false;
         bool handledTcp = false;
         bool handledUdp = false;
-        bool handledPayload = false;
-        bool handledIpSet = false;
+
+        // Ключ вида «--name=value» по одному на секцию можно заменить на месте; повторённый
+        // ключ позиционный (относится к следующим за ним шагам) и замене не подлежит:
+        // подмена всех повторов последним значением ломала пресеты.
+        int Count(string key) => original.RawArguments.Count(a => a.StartsWith(key, StringComparison.OrdinalIgnoreCase));
+        bool singleOutRange = Count("--out-range=") == 1;
+        bool singleTcp = Count("--filter-tcp=") == 1;
+        bool singleUdp = Count("--filter-udp=") == 1;
+
+        // Шаги десинка встают на места прежних — по порядку. --payload в winws2 позиционный:
+        // относится к следующим за ним --lua-desync. Прежде новые шаги дописывались в конец
+        // секции, и в пресетах «general ALT» (пара «--payload=tls_client_hello … --payload=http_req …»)
+        // поддельный ClientHello оказывался после http_req и больше не отправлялся: подменялся
+        // главный приём обхода, а файл выглядел правдоподобно.
+        int placed = 0;
+        int afterLastStep = -1;
 
         foreach (var arg in original.RawArguments)
         {
             if (arg.StartsWith("--lua-desync=", StringComparison.OrdinalIgnoreCase))
             {
-                // Пропускаем старые шаги desync — добавим новые в конце
-                continue;
-            }
-            if (arg.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!string.IsNullOrWhiteSpace(gene.TcpPorts))
-                    rawArgs.Add($"--filter-tcp={gene.TcpPorts}");
-                handledTcp = true;
-                continue;
-            }
-            if (arg.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!string.IsNullOrWhiteSpace(gene.UdpPorts))
-                    rawArgs.Add($"--filter-udp={gene.UdpPorts}");
-                handledUdp = true;
-                continue;
-            }
-            if (arg.StartsWith("--out-range=", StringComparison.OrdinalIgnoreCase))
-            {
-                rawArgs.Add($"--out-range={gene.OutRange}");
-                handledOutRange = true;
-                continue;
-            }
-            if (arg.StartsWith("--payload=", StringComparison.OrdinalIgnoreCase))
-            {
-                rawArgs.Add($"--payload={gene.Payload}");
-                handledPayload = true;
-                continue;
-            }
-            if (arg.StartsWith("--ipset=", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!string.IsNullOrWhiteSpace(gene.IpSetPath))
-                    rawArgs.Add($"--ipset={gene.IpSetPath}");
-                handledIpSet = true;
+                if (placed < gene.DesyncSteps.Count)
+                {
+                    rawArgs.Add($"--lua-desync={gene.DesyncSteps[placed++]}");
+                    afterLastStep = rawArgs.Count;
+                }
+
                 continue;
             }
 
-            // Любые другие аргументы (--name, --wf-raw-part, --hostlist и т.д.) сохраняем без изменений!
+            if (arg.StartsWith("--filter-tcp=", StringComparison.OrdinalIgnoreCase))
+            {
+                handledTcp = true;
+                rawArgs.Add(singleTcp && !string.IsNullOrWhiteSpace(gene.TcpPorts) ? $"--filter-tcp={gene.TcpPorts}" : arg);
+                continue;
+            }
+
+            if (arg.StartsWith("--filter-udp=", StringComparison.OrdinalIgnoreCase))
+            {
+                handledUdp = true;
+                rawArgs.Add(singleUdp && !string.IsNullOrWhiteSpace(gene.UdpPorts) ? $"--filter-udp={gene.UdpPorts}" : arg);
+                continue;
+            }
+
+            if (arg.StartsWith("--out-range=", StringComparison.OrdinalIgnoreCase))
+            {
+                handledOutRange = true;
+                // null — гена нет (например, после кроссовера с особью без ключа): исходный ключ остаётся.
+                rawArgs.Add(singleOutRange && gene.OutRange is not null ? $"--out-range={gene.OutRange}" : arg);
+                continue;
+            }
+
+            // --payload и --ipset не переписываем: payload позиционный (см. выше), ipset секция
+            // не мутирует вовсе, а замена всех --ipset последним файлом снимала с пресета
+            // исключения RU-адресов. Остальные аргументы (--name, --wf-raw-part, --hostlist…)
+            // сохраняем как есть.
             rawArgs.Add(arg);
         }
 
-        // Если какого-то обязательного флага не было в исходных аргументах — добавляем только если он уместен
+        // Шагов стало больше, чем было мест: остаток — сразу за последним вставленным шагом,
+        // в том же контексте --payload, а не в конце секции.
+        if (placed < gene.DesyncSteps.Count)
+        {
+            var rest = gene.DesyncSteps.Skip(placed).Select(step => $"--lua-desync={step}").ToList();
+            rawArgs.InsertRange(afterLastStep >= 0 ? afterLastStep : rawArgs.Count, rest);
+        }
+
+        // Ключи, которых в секции не было, появляются только когда мутация их задала:
+        // прежде каждой секции дописывались --out-range=-d8, --payload и --filter-tcp,
+        // и даже немутант отличался от пресета человека.
+        if (!handledOutRange && gene.OutRange is not null)
+            rawArgs.Add($"--out-range={gene.OutRange}");
         if (!handledTcp && !handledUdp && !string.IsNullOrWhiteSpace(gene.TcpPorts))
             rawArgs.Insert(Math.Min(1, rawArgs.Count), $"--filter-tcp={gene.TcpPorts}");
         if (!handledUdp && !string.IsNullOrWhiteSpace(gene.UdpPorts))
             rawArgs.Add($"--filter-udp={gene.UdpPorts}");
-        if (!handledOutRange)
-            rawArgs.Add($"--out-range={gene.OutRange}");
-        if (!handledPayload)
-            rawArgs.Add($"--payload={gene.Payload}");
-        if (!handledIpSet && !string.IsNullOrWhiteSpace(gene.IpSetPath))
-            rawArgs.Add($"--ipset={gene.IpSetPath}");
-
-        // Добавляем новые desync шаги
-        foreach (var step in gene.DesyncSteps)
-            rawArgs.Add($"--lua-desync={step}");
 
         return rawArgs;
     }

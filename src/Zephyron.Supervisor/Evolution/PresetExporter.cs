@@ -80,8 +80,10 @@ public sealed class PresetExporter
 
         // 2. Секции
         bool firstSection = true;
-        foreach (var origSection in template.Sections)
+        for (int i = 0; i < template.Sections.Count; i++)
         {
+            var origSection = template.Sections[i];
+
             if (!firstSection)
             {
                 sb.AppendLine();
@@ -90,7 +92,7 @@ public sealed class PresetExporter
             }
             firstSection = false;
 
-            if (origSection.IsPassThrough || !winner.Genes.TryGetValue(origSection.Name, out var gene))
+            if (origSection.IsPassThrough || !winner.Genes.TryGetValue(PresetIndividual.GeneKey(template, i), out var gene))
             {
                 // Сохраняем исходную секцию, если она не подвергалась мутации (например passthrough)
                 foreach (var arg in origSection.RawArguments)

@@ -365,12 +365,30 @@ public static class GeneticOperators
         for (int i = 0; i < population.Count; i++)
         {
             var sig = population[i].GetGenomeSignature();
-            if (!seen.Add(sig))
+            if (seen.Contains(sig))
             {
-                // Заменяем дубликат свежей мутацией с повышенной вероятностью
-                var fresh = Mutate(seed, pool, generation, rng, 0.45, targetSection);
-                population[i] = fresh;
-                seen.Add(fresh.GetGenomeSignature());
+                // Дубликат меняем мутацией с нарастающей интенсивностью, пока геном не станет новым:
+                // одна попытка на 45 % оставляла клоны (мутация не сработала либо вернула то же).
+                PresetIndividual? fresh = null;
+
+                for (int attempt = 0; attempt < 8 && fresh is null; attempt++)
+                {
+                    var candidate = Mutate(seed, pool, generation, rng, Math.Min(1.0, 0.45 + attempt * 0.1), targetSection);
+
+                    if (seen.Contains(candidate.GetGenomeSignature()))
+                        continue;
+
+                    seen.Add(candidate.GetGenomeSignature());
+                    fresh = candidate;
+                }
+
+                // Не вышло (например, у гена нечего менять) — клон остаётся: элита имеет право на копии.
+                if (fresh is not null)
+                    population[i] = fresh;
+            }
+            else
+            {
+                seen.Add(sig);
             }
         }
     }
