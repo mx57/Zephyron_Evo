@@ -151,8 +151,8 @@ public sealed class PresetQualityCertifier
             }
         }
 
-        if (maxSpeed <= 0.0 && passedRounds > 0)
-            maxSpeed = 850.0;
+        // Скорость не замерена — она не замерена: выдуманные «850 КБ/с» уходили в сертификат
+        // и в значок «Full HD» о потоке, который никто не мерил.
 
         // Расчёт итогового балла качества:
         // - Стабильность: 0-45 баллов
@@ -178,6 +178,8 @@ public sealed class PresetQualityCertifier
             badges.Add($"⚡ {maxSpeed / 1024.0:F1} МБ/с (4K Ready)");
         else if (maxSpeed > 0)
             badges.Add($"📺 {(int)maxSpeed} КБ/с (Full HD)");
+        else
+            badges.Add("📥 Скорость потока не замерялась");
 
         if (voicePassed)
             badges.Add("🎙 Discord Voice STUN");
@@ -185,8 +187,9 @@ public sealed class PresetQualityCertifier
         if (syntaxValid)
             badges.Add("🛡 winws2 Dry-Run OK");
 
+        string speed = maxSpeed > 0 ? $"скорость {maxSpeed:F0} КБ/с" : "скорость потока не замерялась";
         string verdict = score >= 90
-            ? $"Превосходное качество ({score}%): проверено в {totalRounds} раундах стресс-теста, скорость {maxSpeed:F0} КБ/с."
+            ? $"Превосходное качество ({score}%): проверено в {totalRounds} раундах стресс-теста, {speed}."
             : (score >= 70
                 ? $"Хорошее качество ({score}%): {passedRounds}/{totalRounds} раундов пройдено, подтверждена устойчивость."
                 : $"Удовлетворительное качество ({score}%): требует дополнительной калибровки на вашей сети.");

@@ -181,6 +181,12 @@ public sealed class EvolutionSentinel : IDisposable
                     .ToList()
             };
 
+            // База мерится той же пробой, что и кандидаты, — а не «0,5, если у пресета есть секции».
+            var baseIndividual = PresetIndividual.FromPreset(currentPreset);
+            var baseResult = await _probe.EvaluateAsync(baseIndividual, currentPreset, sprintSettings, ct);
+            double oldFit = baseResult.EngineFailed ? 0.0 : baseResult.Score;
+            int oldPassed = baseResult.Passed;
+
             var dummyProgress = progress ?? new Progress<EvolutionProgress>();
             var result = await _engine.RunAsync(
                 [currentPreset],
@@ -191,18 +197,20 @@ public sealed class EvolutionSentinel : IDisposable
                 ct,
                 luaProviders: luaProviders);
 
-            double oldFit = currentPreset.Sections.Count > 0 ? 0.5 : 0.0;
             double newFit = result.Winner.FitnessScore;
+            // Движок не создаёт файл «Evolved», если победитель не лучше базы, — тогда исцелять нечего.
+            bool healed = !string.Equals(result.ExportPath, currentPreset.FilePath, StringComparison.OrdinalIgnoreCase)
+                && result.Winner.ProbesPassed >= oldPassed;
 
             var healingRes = new SelfHealingResult(
-                Success: newFit > 0.6,
+                Success: healed,
                 SectionKey: sectionKey,
                 HealedPresetPath: result.ExportPath,
                 OldFitness: oldFit,
                 NewFitness: newFit,
-                Message: newFit > 0.6
-                    ? $"Секция «{sectionKey}» успешно самоисцелена (новый фитнес: {newFit:P0})!"
-                    : $"Самоисцеление секции «{sectionKey}» завершено, но фитнес остался ниже нормы ({newFit:P0})."
+                Message: healed
+                    ? $"Секция «{sectionKey}» самоисцелена: было {oldFit:P0} ({oldPassed}/{baseResult.Total} хостов), стало {newFit:P0} ({result.Winner.ProbesPassed}/{result.Winner.ProbesTotal})."
+                    : $"Самоисцеление секции «{sectionKey}» не нашло ничего лучше текущего пресета: база {oldFit:P0} ({oldPassed}/{baseResult.Total} хостов), лучший кандидат {newFit:P0}. Пресет не менялся."
             );
 
             // Сбрасываем счетчик сбоев для восстановленного сервиса

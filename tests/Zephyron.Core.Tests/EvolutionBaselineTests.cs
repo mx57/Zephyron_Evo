@@ -213,3 +213,73 @@ public sealed class EvolutionBaselineTests
             Task.FromResult(new CrossServiceSynergyResult { IsAllPassed = true, PassedCount = 1, TotalCount = 1, SynergyScore = 1, Verdict = "OK" });
     }
 }
+
+public sealed class EvolutionHonestyTests
+{
+    /// Сертификатору нужен только пробник и пути; движка нет — dry-run пропускается.
+    [Fact]
+    public async Task Certificate_NeverInventsSpeed()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"evo-cert-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+
+        try
+        {
+            var probe = new NoSpeedProbe();
+            var certifier = new PresetQualityCertifier(probe, tempDir, Path.Combine(tempDir, "missing-winws2.exe"));
+            var preset = new ZapretPreset
+            {
+                Name = "Base",
+                FilePath = "base.txt",
+                GlobalArguments = [],
+                Sections =
+                [
+                    new ZapretSection
+                    {
+                        Name = "youtube",
+                        HostListPaths = [],
+                        InlineDomains = [],
+                        IpSetPaths = [],
+                        DesyncRecipes = ["multisplit:pos=1"],
+                        RawArguments = ["--name=youtube", "--filter-tcp=443", "--lua-desync=multisplit:pos=1"]
+                    }
+                ]
+            };
+
+            var certificate = await certifier.CertifyAsync(PresetIndividual.FromPreset(preset), preset,
+                new EvolutionSettings { TargetHosts = ["www.youtube.com"] }, CancellationToken.None);
+
+            Assert.Equal(0, certificate.StreamingSpeedKBps);
+            Assert.DoesNotContain(certificate.QualityBadges, b => b.Contains("КБ/с"));
+            Assert.DoesNotContain(certificate.Verdict, "КБ/с");
+            Assert.Contains(certificate.QualityBadges, b => b.Contains("не замерялась"));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    private sealed class NoSpeedProbe : Zephyron.Supervisor.Evolution.IFitnessProbe
+    {
+        public string ZapretRoot => Path.GetTempPath();
+        public string WinwsPath => Path.Combine(Path.GetTempPath(), "missing-winws2.exe");
+
+        public Task<ProbeOutcome> ProbeHostAsync(string host, int timeoutSeconds = 4, CancellationToken ct = default) =>
+            Task.FromResult(new ProbeOutcome { Success = true, LatencyMs = 100, Detail = "OK" });
+
+        public Task<FitnessResult> EvaluateAsync(PresetIndividual individual, ZapretPreset templatePreset, EvolutionSettings settings, CancellationToken ct) =>
+            Task.FromResult(new FitnessResult
+            {
+                Score = 0.8,
+                Passed = settings.TargetHosts.Count,
+                Total = settings.TargetHosts.Count,
+                AvgLatencyMs = 100,
+                StreamingSpeedKBps = 0,
+                HostResults = settings.TargetHosts.ToDictionary(h => h, _ => new ProbeOutcome { Success = true, LatencyMs = 100, Detail = "OK" }, StringComparer.OrdinalIgnoreCase)
+            });
+
+        public Task<CrossServiceSynergyResult> VerifySynergyAsync(PresetIndividual individual, ZapretPreset templatePreset, EvolutionSettings settings, CancellationToken ct) =>
+            Task.FromResult(new CrossServiceSynergyResult { IsAllPassed = true, PassedCount = 1, TotalCount = 1, SynergyScore = 1, Verdict = "OK" });
+    }
+}
