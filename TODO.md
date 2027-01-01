@@ -263,9 +263,28 @@ SHA-256 совпал) — подробности в `docs/aether.md`, разде
       (`Warp.WireGuardWithExitLoc`, `WarpWayHint`): в Aether v2.5.0 пара не
       поднимается — теперь это видно сразу. Тесты: `WarpWayHintTests` (11).
       `5eb33ed`
-- [x] Заметки выпуска `2.0.10-evo.6` и версия в `Directory.Build.props`
-      подготовлены; **выпуск не собирался** — решение за владельцем
-      (порядок в заметках памяти: push → CI зелёный → dispatch release).
+- [x] **Выпуск `v2.0.10-evo.6` опубликован** (запрос владельца 02.01):
+      заметки выпуска и версия — `9aa5c2f`, раздел «Проверено» — `95ebc9c`;
+      CI на Windows для `95ebc9c`
+      ([сборка 53192432223](https://github.com/mx57/Zephyron_Evo/actions/runs/53192432223))
+      зелёная; workflow `release`
+      ([run 53193279196](https://github.com/mx57/Zephyron_Evo/actions/runs/53193279196))
+      на коммите `95ebc9c`, тег `v2.0.10-evo.6`,
+      [Zephyron-2.0.10-evo.6.zip](https://github.com/mx57/Zephyron_Evo/releases/tag/v2.0.10-evo.6)
+      — 158 638 803 байта, SHA-256
+      `83882e18ef312f6c01886abb5d301cd46b6ad776092808c292b0a7be9bef2502`.
+      Архив скачан и сверен: хеш совпал с `digest` актива и с заметками;
+      `Zephyron.exe` (176 489 813 байт) несёт версию 2.0.10-evo.6, его хеш —
+      `cf5f98f5…` как в заметках; `aether.exe` побайтно равен официальному
+      v2.5.0 (`c6d9c4d0…`), `winws2.exe` — хешу из черновика `engines`
+      (`b67efa7f…`), `pt/` и `LICENSES/` на месте, 81 пресет, 25 модулей
+      lua, `shipped-files.txt`; личных файлов (`config/zephyron.json`,
+      `config/evolution*`, `config/settings.json`, `runtime/`) нет; выпуск
+      отмечен как `latest`.
+      Замечание: первый прогон `release`
+      ([run 53192918964](https://github.com/mx57/Zephyron_Evo/actions/runs/53192918964))
+      упал на публикации — GitHub ответил `HTTP 500` на `gh release create`,
+      оставив осиротевший тег без выпуска; тег удалён, повторный прогон прошёл.
 
 ## Почему именно это
 
