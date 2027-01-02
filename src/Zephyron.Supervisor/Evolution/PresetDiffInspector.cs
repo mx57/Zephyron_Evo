@@ -68,7 +68,7 @@ public static class PresetDiffInspector
                         OldSteps = oldSteps,
                         NewSteps = $"{newSteps} [{string.Join(", ", paramChanges)}]",
                         Kind = DiffChangeKind.FineTuned,
-                        Explanation = $"Мететическая калибровка параметров секции: {string.Join(", ", paramChanges)}.",
+                        Explanation = $"Меметическая калибровка параметров секции: {string.Join(", ", paramChanges)}.",
                         StatusBadge = "Калибровка",
                         BadgeColorHex = "#FF9800"
                     });

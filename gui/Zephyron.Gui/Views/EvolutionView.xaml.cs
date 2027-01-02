@@ -1009,7 +1009,7 @@ public partial class EvolutionView : UserControl
             StartEvolutionButton.IsEnabled = true;
             ResumeEvolutionButton.IsEnabled = true;
             StopEvolutionButton.IsEnabled = false;
-            StopEvolutionButton.Content = "⏹ Стоп";
+            StopEvolutionButton.Content = "⏹ Остановить";
             BenchmarkAllButton.IsEnabled = true;
             _cts = null;
             _softStopCts = null;

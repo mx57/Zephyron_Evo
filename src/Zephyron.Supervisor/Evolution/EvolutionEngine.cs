@@ -514,7 +514,7 @@ public sealed class EvolutionEngine
         // Движок не поднялся — оценка поколения остаётся; сверка с базой скажет о сбое сама.
         bool winnerMeasured = await MeasureAsync(winner, basePreset, settings, ct) is not null;
 
-        // 1. Мететический локальный поиск (Hill-Climbing fine-tuning)
+        // 1. Меметический локальный поиск (Hill-Climbing fine-tuning)
         if (settings.EnableMemeticFineTuning && winnerMeasured)
         {
             progress.Report(new EvolutionProgress
@@ -527,7 +527,7 @@ public sealed class EvolutionEngine
                 BestLatencyMs = winner.AvgLatencyMs,
                 BestHostResults = winner.LastHostOutcomes,
                 BestPresetName = basePreset.Name,
-                Phase = "Мететическая доводка: локальный поиск оптимальных параметров..."
+                Phase = "Меметическая доводка: локальный поиск оптимальных параметров..."
             });
 
             var variations = GeneticOperators.GenerateLocalVariations(winner, pool, rng, count: 3);

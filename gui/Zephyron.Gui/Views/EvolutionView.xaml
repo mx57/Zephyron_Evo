@@ -278,8 +278,8 @@
                         <Button x:Name="StartEvolutionButton" Style="{StaticResource Primary}" Padding="16,8"
                                 Content="🧬 Запустить эволюцию (0)" Click="OnStartEvolution" />
                         <Button x:Name="SprintEvolutionButton" Style="{StaticResource Ghost}" Margin="10,0,0,0" Padding="14,8"
-                                Content="⚡ Микро-эволюция (8 сек)" Click="OnStartMicroEvolution"
-                                ToolTip="Быстрый экспресс-спринт из 4 поколений по выбранной секции без риска деградации остальных" />
+                                Content="⚡ Микро-эволюция (экспресс)" Click="OnStartMicroEvolution"
+                                ToolTip="Быстрый спринт по выбранной секции: до 4 поколений по 10 особей вместо полной настройки. Каждая особь меряется на живой сети, поэтому спринт занимает обычно несколько минут, а не секунды; без риска деградации остальных секций" />
                         <Button x:Name="StopEvolutionButton" Style="{StaticResource Quiet}" Margin="10,0,0,0" Padding="14,8"
                                 Content="Остановить" IsEnabled="False" Click="OnStopEvolution" />
                         <Button x:Name="ResumeEvolutionButton" Style="{StaticResource Quiet}" Margin="8,0,0,0" Padding="14,8"

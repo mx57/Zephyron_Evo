@@ -276,7 +276,7 @@ public static class GeneticOperators
     }
 
     /// <summary>
-    /// Мететическая тонкая настройка: производит микро-калибровку параметров особи (позиции сплита, задержки, out-range).
+    /// Меметическая тонкая настройка: производит микро-калибровку параметров особи (позиции сплита, задержки, out-range).
     /// </summary>
     public static PresetIndividual FineTune(
         PresetIndividual individual,
