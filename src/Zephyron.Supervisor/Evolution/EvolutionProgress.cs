@@ -53,4 +53,10 @@ public sealed record EvolutionProgress
 
     /// <summary>Фитнес базового пресета; <c>null</c> — база ещё не измерена.</summary>
     public double? BaselineFitness { get; init; }
+
+    /// <summary>Сколько особей в поколении — оцененных и ещё нет; для оценки остатка времени в окне.</summary>
+    public int GenerationSize { get; init; }
+
+    /// <summary>Сколько особей поколения уже оценено, считая оценки из кэша.</summary>
+    public int EvaluatedInGeneration { get; init; }
 }

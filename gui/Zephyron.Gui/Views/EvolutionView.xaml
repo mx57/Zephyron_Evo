@@ -332,6 +332,9 @@
                             <TextBlock x:Name="PhaseText" Text="Ожидание запуска" FontSize="16" FontWeight="SemiBold" />
                             <TextBlock x:Name="GenerationProgressText" Style="{StaticResource Caption}" Margin="0,4,0,0"
                                        Text="Выберите стратегии выше и запустите эволюцию" />
+                            <TextBlock x:Name="EvolutionClockText" Style="{StaticResource Caption}" Margin="0,2,0,0"
+                                       Foreground="{DynamicResource Muted}" Visibility="Collapsed"
+                                       ToolTip="Остаток — верхняя оценка по средней длительности замера особи. Ранняя остановка (рекорд перестал расти или достиг порога) и кнопка «Остановить» сокращают его." />
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">

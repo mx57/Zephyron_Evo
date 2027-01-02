@@ -345,6 +345,8 @@ public sealed class EvolutionEngine
                         BestTotal = result.Total,
                         BestLatencyMs = bestOverall.HasValidFitness ? bestOverall.AvgLatencyMs : ind.AvgLatencyMs,
                         BestHostResults = ind.LastHostOutcomes,
+                        GenerationSize = population.Count,
+                        EvaluatedInGeneration = count,
                         Phase = $"Поколение {gen + 1}/{maxGen}: особь {count}/{population.Count} (пробито {result.Passed}/{result.Total} хостов, {ind.AvgLatencyMs}мс)",
                         LiveOutcomeDetail = $"[Пок. {gen + 1} | Особь {count}/{population.Count}] Пробито {result.Passed}/{result.Total} хостов ({passSummary}), пинг {result.AvgLatencyMs}мс, фитнес {result.Score:P0}"
                     });
@@ -387,6 +389,8 @@ public sealed class EvolutionEngine
                 Phase = $"Поколение {gen + 1}/{maxGen}: Селекция и эволюционный отбор" + (cacheHits > 0 ? $" (оценок из кэша: {cacheHits})" : ""),
                 CacheHits = cacheHits,
                 DiskCacheHits = diskHits,
+                GenerationSize = population.Count,
+                EvaluatedInGeneration = population.Count,
                 BaselineIndividual = baseline,
                 BaselineFitness = baseline is { HasValidFitness: true } ? baseline.FitnessScore : null,
                 BestHostDetails = bestOverall.LastHostDetails,

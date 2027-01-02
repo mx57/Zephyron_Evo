@@ -275,6 +275,13 @@ public partial class EvolutionView : UserControl
     private EvolutionSentinel? _sentinel;
     private DegradationReport? _currentDegradation;
     private IspProfile? _lastDetectedIsp;
+
+    /// <summary>Часы текущего запуска: прошло, средний замер и остаток для строки под фазой.</summary>
+    private EvolutionClock? _clock;
+
+    /// <summary>Оценки из кэша геномов последнего поколения — для итоговой строки об экономии.</summary>
+    private int _lastCacheHits;
+    private int _lastDiskHits;
     private DpiProfile? _lastDpiProfile;
 
     public EvolutionView()
@@ -887,6 +894,11 @@ public partial class EvolutionView : UserControl
         _initialBaseFitness = 0.0;
         _lastLoggedGen = -1;
         _poolReported = false;
+        _clock = new EvolutionClock();
+        _lastCacheHits = 0;
+        _lastDiskHits = 0;
+        EvolutionClockText.Text = string.Empty;
+        EvolutionClockText.Visibility = Visibility.Visible;
 
         _cts = new CancellationTokenSource();
         _softStopCts = new CancellationTokenSource();
@@ -1012,6 +1024,29 @@ public partial class EvolutionView : UserControl
             GenerationProgressText.Text = $"Поколение {prog.Generation} из {prog.MaxGenerations} · {prog.BestPresetName}";
             OverallFitnessText.Text = $"Фитнес: {prog.BestFitness:P0}";
 
+            // Часы: настоящий замер отмечен в отчёте строкой исхода; остаток считаем только
+            // для отчётов из поколений — у финалистов свои замеры, и окно говорит «финальные».
+            if (!string.IsNullOrEmpty(prog.LiveOutcomeDetail))
+                _clock?.MeasurementDone(DateTimeOffset.Now);
+
+            if (_clock is { } clock)
+            {
+                var remaining = clock.Remaining(prog);
+                var elapsed = EvolutionClock.Describe(clock.Elapsed(DateTimeOffset.Now));
+
+                EvolutionClockText.Text = remaining > TimeSpan.Zero
+                    ? $"Прошло {elapsed} · замер особи ≈ {EvolutionClock.Describe(clock.AverageMeasurement)} · осталось не дольше {EvolutionClock.Describe(remaining, roundUp: true)}"
+                    : prog.IsComplete
+                        ? string.Empty
+                        : $"Прошло {elapsed} · финальные замеры";
+            }
+
+            if (prog.CacheHits > 0 || prog.DiskCacheHits > 0)
+            {
+                _lastCacheHits = prog.CacheHits;
+                _lastDiskHits = prog.DiskCacheHits;
+            }
+
             int pct = prog.MaxGenerations > 0 ? (int)(prog.Generation * 100.0 / prog.MaxGenerations) : 0;
             EvolutionProgressBar.Value = pct;
 
@@ -1038,6 +1073,14 @@ public partial class EvolutionView : UserControl
             if (prog.IsComplete)
             {
                 _finalProgress = prog;
+
+                // Сколько времени сэкономил кэш геномов: оценки из него не запускали движок,
+                // а значит не заняли и среднего времени замера.
+                if (_lastCacheHits > 0 && _clock is { } done && done.AverageMeasurement > TimeSpan.Zero)
+                {
+                    var saved = TimeSpan.FromTicks(done.AverageMeasurement.Ticks * _lastCacheHits);
+                    AppendLog($"Оценок из кэша геномов: {_lastCacheHits} (из прошлых запусков: {_lastDiskHits}) — сэкономлено около {EvolutionClock.Describe(saved, roundUp: true)}", Brushes.LightSkyBlue);
+                }
             }
 
             if (!string.IsNullOrEmpty(prog.SynergyReport))
