@@ -142,6 +142,22 @@ public sealed class WarpWatchTests
     }
 
     [Fact]
+    public void WireGuard_with_exit_policy_is_left_for_last()
+    {
+        // Только прямой WireGuard вместе с политикой стран выхода заведомо не поднимется (aether v2.5.0).
+        Assert.Empty(WarpWatch.Unavailable(null));
+        Assert.Empty(WarpWatch.Unavailable("  "));
+        Assert.Equal([Warp.WireGuardWay], WarpWatch.Unavailable("!RU"));
+
+        // Без памяти после 1 круг шёл бы на WireGuard (2); с политикой — сразу на gool H2 (3).
+        Assert.Equal(Warp.WireGuardWay, WarpWatch.PlanNext(1, null, [], Now));
+        Assert.Equal(3, WarpWatch.PlanNext(1, null, [], Now, "!RU"));
+
+        // Без политики стран выхода — прежний порядок.
+        Assert.Equal(Warp.WireGuardWay, WarpWatch.PlanNext(1, null, [], Now, null));
+    }
+
+    [Fact]
     public void Repeated_failure_in_a_later_round_is_recorded()
     {
         var file = TempFile();

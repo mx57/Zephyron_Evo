@@ -38,6 +38,12 @@ namespace Zephyron.Gui;
 /// QUIC-/WireGuard-способы уходят в конец очереди сразу, а не после трёх промахов
 /// на каждом. Эвристика «QUIC мёртв — начинать с TCP-транспортов» из банка идей.
 /// </para>
+/// <para>
+/// 02.01 — способ, который с нынешней настройкой заведомо не поднимется (прямой
+/// WireGuard вместе с политикой стран выхода — дефект Aether v2.5.0, живая проверка
+/// 31.12), идёт в переборе последним (<see cref="Unavailable"/>): прежде на него
+/// тратились три промаха и пауза в каждом круге.
+/// </para>
 /// </remarks>
 internal static class WarpWatch
 {
@@ -141,7 +147,7 @@ internal static class WarpWatch
             return;
 
         var stats = WarpWayMemory.Load();
-        int next = PlanNext(way, settings.AetherCarrierMode, stats, now);
+        var next = PlanNext(way, settings.AetherCarrierMode, stats, now, settings.AetherExitLoc);
         Warp.WriteWay(next);
 
         _lastSwitch = now;
@@ -154,8 +160,14 @@ internal static class WarpWatch
             ? " — похоже, прямой UDP режется: WireGuard и классический gool не поднимутся"
             : string.Empty;
 
+        // Прямой WireGuard с политикой стран выхода в aether v2.5.0 не поднимается (живая
+        // проверка 31.12): в переборе он идёт последним, и почему — сказано здесь.
+        var wg = Unavailable(settings.AetherExitLoc).Count > 0 && next != Warp.WireGuardWay
+            ? " Прямой WireGuard с политикой стран выхода в этой версии aether не поднимается — способ оставлен напоследок."
+            : string.Empty;
+
         Journal.Write("WARP", $"WARP не отвечает ({health.Failures} проверок подряд) — пробую другой способ подключения: "
-            + $"{next + 1} из {Warp.Ways.Count} ({Warp.DescribeWay(next)}).{udp}");
+            + $"{next + 1} из {Warp.Ways.Count} ({Warp.DescribeWay(next)}).{udp}{wg}");
 
         // Перезапускается один движок aether — запиской надзору: туннель sing-box
         // и десинк живут своей жизнью, и их соединения рвать незачем. Прежде
@@ -264,9 +276,17 @@ internal static class WarpWatch
     /// Записать исход способа в память транспортов: провал — сразу, успех — не чаще раза в
     /// <see cref="Refresh"/>, чтобы живой способ не протух в памяти, а файл не писался каждый круг.
     /// </summary>
+    /// <summary>
+    /// Способы, которые с этой настройкой заведомо не поднимутся: прямой WireGuard вместе
+    /// с политикой стран выхода (<see cref="Warp.WireGuardWithExitLoc"/>). Не запрет —
+    /// они уходят в конец очереди, пока есть кому ответить.
+    /// </summary>
+    internal static IReadOnlyList<int> Unavailable(string? exitLoc) =>
+        Warp.WireGuardWithExitLoc(Warp.WireGuardWay, exitLoc) ? [Warp.WireGuardWay] : [];
+
     /// <summary>Выбрать следующего способа по уже загруженной памяти (вынесено для проверки порядка).</summary>
-    internal static int PlanNext(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now) =>
-        WarpWayMemory.NextCandidate(way, mode, stats, now);
+    internal static int PlanNext(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now, string? exitLoc = null) =>
+        WarpWayMemory.NextCandidate(way, mode, stats, now, Unavailable(exitLoc));
 
     /// <summary>Сбросить кэш записанных исходов (кнопка «Стереть память транспортов»).</summary>
     internal static void ResetRecorded()

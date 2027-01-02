@@ -397,4 +397,62 @@ public sealed class WarpWayMemoryTests
         // Без свежего провала текущего 0 нейтрален — выбор берёт соседа 1, а не живой 3.
         Assert.Equal(1, WarpWayMemory.NextCandidate(0, null, [liveOther], Now));
     }
+
+    [Fact]
+    public void Unavailable_way_goes_after_everything_else()
+    {
+        // Прямой WireGuard (2) с политикой стран выхода не поднимается: после 1 круг идёт на 3, а не на 2.
+        var wg = new[] { Warp.WireGuardWay };
+
+        Assert.Equal(Warp.WireGuardWay, Warp.NextWay(1, null));
+        Assert.Equal(3, WarpWayMemory.NextCandidate(1, null, [], Now, wg));
+        Assert.Equal(new[] { 0, 1, 3, 4, 5, 6, 7, 2 }, WarpWayMemory.Order([0, 1, 2, 3, 4, 5, 6, 7], [], Now, wg));
+    }
+
+    [Fact]
+    public void Unavailable_way_still_gets_its_turn_when_all_else_failed()
+    {
+        var when = Now - TimeSpan.FromMinutes(1);
+        var stats = Enumerable.Range(0, Warp.Ways.Count)
+            .Where(way => way != Warp.WireGuardWay)
+            .Select(way => Stat(way, 0, 1, null, when))
+            .ToList();
+        var wg = new[] { Warp.WireGuardWay };
+
+        var order = WarpWayMemory.Order(Warp.WaysFor(null), stats, Now, wg);
+
+        // Не запрет: когда всё остальное недавно падало, очередь всё равно доходит до WireGuard.
+        Assert.Equal(Warp.WireGuardWay, order[^1]);
+        Assert.Equal(Warp.Ways.Count, order.Count);
+    }
+
+    [Fact]
+    public void Unavailable_way_is_left_for_last_in_the_circle()
+    {
+        var when = Now - TimeSpan.FromMinutes(1);
+
+        // Всё, кроме WireGuard, недавно падало; способ 1 пал последним — он в конце очереди падавших.
+        var stats = Enumerable.Range(0, Warp.Ways.Count)
+            .Where(way => way != Warp.WireGuardWay)
+            .Select(way => Stat(way, 0, 1, null, way == 1 ? when : when - TimeSpan.FromMinutes(5)))
+            .ToList();
+        var wg = new[] { Warp.WireGuardWay };
+
+        // Круг прошёл всех падавших — следующий и есть отложенный WireGuard: не запрет, а очередь.
+        Assert.Equal(Warp.WireGuardWay, WarpWayMemory.NextCandidate(1, null, stats, Now, wg));
+
+        // А пока есть нейтральный способ (4), до WireGuard очередь не доходит.
+        var withNeutral = stats.Where(stat => stat.Way != 4).ToList();
+
+        Assert.Equal(4, WarpWayMemory.NextCandidate(1, null, withNeutral, Now, wg));
+    }
+
+    [Fact]
+    public void No_unavailable_list_keeps_the_old_order()
+    {
+        var stats = new[] { Stat(2, 0, 1, null, Now - TimeSpan.FromMinutes(5)) };
+
+        Assert.Equal(WarpWayMemory.Order([0, 1, 2, 3], stats, Now), WarpWayMemory.Order([0, 1, 2, 3], stats, Now, null));
+        Assert.Equal(WarpWayMemory.NextCandidate(0, null, stats, Now), WarpWayMemory.NextCandidate(0, null, stats, Now, []));
+    }
 }

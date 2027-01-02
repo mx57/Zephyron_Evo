@@ -205,16 +205,19 @@ public static class WarpWayMemory
 
     /// <summary>
     /// Порядок перебора: недавно отвечавшие вперёд (свежий успех — раньше),
-    /// недавно падавшие в конец (свежий провал — позже), прочие по номеру.
+    /// недавно падавшие в конец (свежий провал — позже), прочие по номеру, а
+    /// заведомо неработающие в нынешней настройке (<paramref name="unavailable"/>)
+    /// — за всеми.
     /// </summary>
-    public static IReadOnlyList<int> Order(IReadOnlyList<int> allowed, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now)
+    public static IReadOnlyList<int> Order(IReadOnlyList<int> allowed, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now, IReadOnlyCollection<int>? unavailable = null)
     {
         var map = stats.GroupBy(stat => stat.Way).ToDictionary(group => group.Key, group => group.First());
 
         WarpWayStat? Stat(int way) => map.GetValueOrDefault(way);
+        int Rank(int way) => IsGood(Stat(way), now) ? 0 : IsBad(Stat(way), now) ? 2 : 1;
 
         return allowed
-            .OrderBy(way => IsGood(Stat(way), now) ? 0 : IsBad(Stat(way), now) ? 2 : 1)
+            .OrderBy(way => unavailable is not null && unavailable.Contains(way) ? 3 : Rank(way))
             .ThenByDescending(way => Stat(way)?.LastSuccessAt ?? DateTimeOffset.MinValue)
             .ThenBy(way => Stat(way)?.LastFailAt ?? DateTimeOffset.MaxValue)
             .ToList();
@@ -227,7 +230,13 @@ public static class WarpWayMemory
     /// (пробник отодвигает их пачкой) — кандидат перепрыгивает к первому живому
     /// или нейтральному; мёртвые все — круг идёт как прежде.
     /// </summary>
-    public static int NextCandidate(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now)
+    /// <param name="unavailable">
+    /// Способы, которые в нынешней настройке заведомо не поднимутся (прямой WireGuard
+    /// с политикой стран выхода в Aether v2.5.0). Не запрет: они уходят в конец очереди
+    /// и достаются, лишь когда всё остальное недавно падало, — иначе перебор тратил на
+    /// них по три промаха и паузу каждый круг.
+    /// </param>
+    public static int NextCandidate(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now, IReadOnlyCollection<int>? unavailable = null)
     {
         var allowed = Warp.WaysFor(mode);
 
@@ -238,7 +247,7 @@ public static class WarpWayMemory
             return allowed[0];
 
         // IndexOf есть у списка, а не у IReadOnlyList — порядок и так собран List'ом.
-        var ordered = Order(allowed, stats, now).ToList();
+        var ordered = Order(allowed, stats, now, unavailable).ToList();
         var position = ordered.IndexOf(way);
 
         // Текущий способ не входит в круг (несовместим с носителем) — прежний порядок.
@@ -246,6 +255,9 @@ public static class WarpWayMemory
             return Warp.NextWay(way, mode);
 
         var map = stats.GroupBy(stat => stat.Way).ToDictionary(group => group.Key, group => group.First());
+
+        bool Skipped(int candidate) =>
+            IsBad(map.GetValueOrDefault(candidate), now) || (unavailable is not null && unavailable.Contains(candidate));
 
         // Мёртвый способ отодвинут в конец, но за ним в круге могут стоять такие же
         // мёртвые: с мёртвого — к первому не-мёртвому кандидату, «QUIC мёртв —
@@ -256,7 +268,7 @@ public static class WarpWayMemory
             {
                 var candidate = ordered[(position + step) % ordered.Count];
 
-                if (!IsBad(map.GetValueOrDefault(candidate), now))
+                if (!Skipped(candidate))
                     return candidate;
             }
         }
