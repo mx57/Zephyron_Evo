@@ -1432,9 +1432,49 @@ public sealed class AetherService : SupervisedService
         || line.Contains("no endpoint", StringComparison.OrdinalIgnoreCase)
         || line.Contains("verify timeout", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Ошибки запуска aether пишет как clap: «error: …» в первой строке.</summary>
+    /// <summary>
+    /// Ошибки запуска aether пишет как clap: «error: …» в первой строке — а итог
+    /// регистрации с заглавной: «Error: api: registration: …». Регистр не важен:
+    /// с маленькой буквы строка искалась, с заглавной терялась, и журнал говорил
+    /// «процесс завершился с кодом 1» без слов движка.
+    /// </summary>
     protected override bool IsFailureLine(string line) =>
-        base.IsFailureLine(line) || line.StartsWith("error:", StringComparison.Ordinal);
+        base.IsFailureLine(line) || IsEngineFailure(line);
+
+    /// <summary>Строка запуска aether, называющая причину отказа: «error: …» в любом регистре.</summary>
+    public static bool IsEngineFailure(string line) =>
+        line.StartsWith("error:", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Что значит код выхода, когда последняя строка движка — отказ регистрации:
+    /// Cloudflare API недоступен из этой сети напрямую или отказал ей.
+    /// </summary>
+    /// <remarks>
+    /// Живая проверка 02.01 (движок v2.5.0, Linux): с недостижимым узлом MASQUE движок
+    /// не выходит — перезапускает туннель по кругу («tunnel startup timed out after 30s;
+    /// reconnecting»), с мёртвым посредником — пересканивает края. Выходит он после
+    /// четвёртой неудачной попытки регистрации: «Error: api: registration: io: …»,
+    /// код 1, через 8 с при мгновенных отказах и дольше на сети, где соединения
+    /// висят до таймаута.
+    /// </remarks>
+    protected override string? Advice(int exitCode) =>
+        RegistrationFailed(FatalLine)
+            ? "регистрация записи WARP не прошла — Cloudflare API недоступен из этой сети напрямую. "
+                + "В карточке WARP попробуйте режим «WARP через Psiphon (обратный)» или «WARP через Tor (обратный)»: "
+                + "в них регистрацию переносит носитель. Помогают и подписка-посредник (регистрация идёт через её сервер), "
+                + "и другой пресет десинка, если текущий больше не проходит API"
+            : null;
+
+    /// <summary>Строка отказа движка — о регистрации записи WARP.</summary>
+    public static bool RegistrationFailed(string? line)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+            return false;
+
+        return line.Contains("api: registration", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("registration returned empty token", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("could not register", StringComparison.OrdinalIgnoreCase);
+    }
 
     /// <summary>
     /// Ctrl+C и пара секунд на выход: движок дописывает кэш последних краёв,
