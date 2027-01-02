@@ -30,9 +30,21 @@ public sealed record PresetDiffEntry
 /// </summary>
 public static class PresetDiffInspector
 {
+    /// <summary>Имя первого профиля пресета в отчёте — он лежит в голове файла и своего имени может не иметь.</summary>
+    public const string HeadEntryName = "Первый профиль (голова файла)";
+
     public static IReadOnlyList<PresetDiffEntry> Inspect(ZapretPreset basePreset, PresetIndividual winner)
     {
         var entries = new List<PresetDiffEntry>();
+
+        // Первый профиль пресета лежит в голове файла, до первого --new: отчёт начинается с него,
+        // как и сам файл. Гена в геноме может не быть (особь без головы) — тогда профиль «сохранён».
+        if (PresetIndividual.HeadSection(basePreset) is { } head)
+        {
+            var headGene = winner.Genes.TryGetValue(PresetIndividual.HeadKey, out var gene) ? gene : null;
+            var headName = string.IsNullOrWhiteSpace(head.Name) ? HeadEntryName : $"{HeadEntryName}: {head.Name}";
+            entries.Add(Describe(head, headName, headGene));
+        }
 
         for (int i = 0; i < basePreset.Sections.Count; i++)
         {
@@ -41,69 +53,68 @@ public static class PresetDiffInspector
             if (section.IsPassThrough)
                 continue;
 
-            var oldSteps = string.Join("; ", section.DesyncRecipes);
-            if (string.IsNullOrWhiteSpace(oldSteps))
-            {
-                oldSteps = string.Join(" ", section.RawArguments.Where(a => a.StartsWith("--dpi-desync")));
-            }
-
-            string newSteps = oldSteps;
-            PresetGene? origGene = null;
-            PresetGene? winGene = null;
-            if (winner.Genes.TryGetValue(PresetIndividual.GeneKey(basePreset, i), out var gene))
-            {
-                winGene = gene;
-                origGene = PresetGene.FromSection(section);
-                newSteps = string.Join("; ", gene.DesyncSteps);
-            }
-
-            if (string.Equals(oldSteps, newSteps, StringComparison.OrdinalIgnoreCase))
-            {
-                var paramChanges = DescribeParameterChanges(origGene, winGene);
-                if (paramChanges.Count > 0)
-                {
-                    entries.Add(new PresetDiffEntry
-                    {
-                        SectionName = section.Name,
-                        OldSteps = oldSteps,
-                        NewSteps = $"{newSteps} [{string.Join(", ", paramChanges)}]",
-                        Kind = DiffChangeKind.FineTuned,
-                        Explanation = $"Меметическая калибровка параметров секции: {string.Join(", ", paramChanges)}.",
-                        StatusBadge = "Калибровка",
-                        BadgeColorHex = "#FF9800"
-                    });
-                }
-                else
-                {
-                    entries.Add(new PresetDiffEntry
-                    {
-                        SectionName = section.Name,
-                        OldSteps = oldSteps,
-                        NewSteps = newSteps,
-                        Kind = DiffChangeKind.Unchanged,
-                        Explanation = "Защищено Golden Seed: рабочая стратегия сохранена без изменений.",
-                        StatusBadge = "Сохранено",
-                        BadgeColorHex = "#9E9E9E"
-                    });
-                }
-            }
-            else
-            {
-                var (kind, explanation, badge, color) = AnalyzeDiff(section.Name, oldSteps, newSteps);
-                entries.Add(new PresetDiffEntry
-                {
-                    SectionName = section.Name,
-                    OldSteps = oldSteps,
-                    NewSteps = newSteps,
-                    Kind = kind,
-                    Explanation = explanation,
-                    StatusBadge = badge,
-                    BadgeColorHex = color
-                });
-            }
+            var sectionGene = winner.Genes.TryGetValue(PresetIndividual.GeneKey(basePreset, i), out var gene) ? gene : null;
+            entries.Add(Describe(section, section.Name, sectionGene));
         }
 
         return entries;
+    }
+
+    /// <summary>
+    /// Запись «Было / Стало» для одного профиля: секции из тела файла или первого профиля из головы.
+    /// </summary>
+    /// <param name="winGene">Ген победителя; <c>null</c> — профиля нет в геноме, и он не менялся.</param>
+    private static PresetDiffEntry Describe(ZapretSection section, string displayName, PresetGene? winGene)
+    {
+        var oldSteps = string.Join("; ", section.DesyncRecipes);
+        if (string.IsNullOrWhiteSpace(oldSteps))
+        {
+            oldSteps = string.Join(" ", section.RawArguments.Where(a => a.StartsWith("--dpi-desync")));
+        }
+
+        var origGene = PresetGene.FromSection(section);
+        string newSteps = winGene is null ? oldSteps : string.Join("; ", winGene.DesyncSteps);
+
+        if (string.Equals(oldSteps, newSteps, StringComparison.OrdinalIgnoreCase))
+        {
+            var paramChanges = DescribeParameterChanges(origGene, winGene);
+            if (paramChanges.Count > 0)
+            {
+                return new PresetDiffEntry
+                {
+                    SectionName = displayName,
+                    OldSteps = oldSteps,
+                    NewSteps = $"{newSteps} [{string.Join(", ", paramChanges)}]",
+                    Kind = DiffChangeKind.FineTuned,
+                    Explanation = $"Меметическая калибровка параметров секции: {string.Join(", ", paramChanges)}.",
+                    StatusBadge = "Калибровка",
+                    BadgeColorHex = "#FF9800"
+                };
+            }
+
+            return new PresetDiffEntry
+            {
+                SectionName = displayName,
+                OldSteps = oldSteps,
+                NewSteps = newSteps,
+                Kind = DiffChangeKind.Unchanged,
+                Explanation = "Защищено Golden Seed: рабочая стратегия сохранена без изменений.",
+                StatusBadge = "Сохранено",
+                BadgeColorHex = "#9E9E9E"
+            };
+        }
+
+        var (kind, explanation, badge, color) = AnalyzeDiff(section.Name, oldSteps, newSteps);
+        return new PresetDiffEntry
+        {
+            SectionName = displayName,
+            OldSteps = oldSteps,
+            NewSteps = newSteps,
+            Kind = kind,
+            Explanation = explanation,
+            StatusBadge = badge,
+            BadgeColorHex = color
+        };
     }
 
     private static (DiffChangeKind Kind, string Explanation, string Badge, string Color) AnalyzeDiff(

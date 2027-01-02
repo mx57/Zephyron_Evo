@@ -631,12 +631,18 @@ public static class WinwsCommandLine
     /// Делит голову пресета (всё до первого --new) на глобальные ключи и первый профиль.
     /// </summary>
     /// <remarks>
+    /// <para>
     /// Во всех пятнадцати пресетах до первого --new стоят и глобальные
     /// ключи, и первая секция (у V9 — git.zapret.moe). Незнакомый ключ
     /// считается ключом профиля и остаётся при нём на своём месте: так
     /// профиль заведомо не развалится, а глобальный ключ глобален где угодно.
+    /// </para>
+    /// <para>
+    /// Внутренняя: тот же разбор головы нужен эволюции (<see cref="Evolution.PresetIndividual"/>),
+    /// иначе первый профиль пресета оставался бы вне генома.
+    /// </para>
     /// </remarks>
-    private static (List<string> Globals, List<string> FirstProfile) SplitGlobals(IReadOnlyList<string> head)
+    internal static (List<string> Globals, List<string> FirstProfile) SplitGlobals(IReadOnlyList<string> head)
     {
         var globals = new List<string>();
         var profile = new List<string>();
@@ -651,6 +657,16 @@ public static class WinwsCommandLine
 
         return (globals, profile);
     }
+
+    /// <summary>
+    /// То же деление головы — для остальных сборок: глобальные ключи и первый профиль.
+    /// </summary>
+    /// <remarks>
+    /// Нужно там, где решают, что писать в файл пресета (<c>PresetExporter</c>): первый профиль
+    /// обязан отделяться от секций тела своим <c>--new</c>, иначе они сливаются в один профиль.
+    /// </remarks>
+    public static (IReadOnlyList<string> Globals, IReadOnlyList<string> FirstProfile) SplitHead(IReadOnlyList<string> head) =>
+        SplitGlobals(head);
 
     /// <summary>
     /// Отбирает ли секция трафик по именам.

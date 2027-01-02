@@ -72,25 +72,34 @@ public sealed class PresetExporter
         sb.AppendLine($"# Description: Адаптированный пресет на основе {baseName}. Поколение {totalGen}. Успешность проб: {winner.ProbesPassed}/{winner.ProbesTotal}, средняя задержка: {winner.AvgLatencyMs} мс.");
         sb.AppendLine();
 
-        // 1. Глобальные аргументы
-        foreach (var arg in template.GlobalArguments)
+        // 1. Голова файла: глобальные ключи и первый профиль — с геном победителя на месте.
+        // Прежде голова уходила в файл как была, и эволюция первого профиля до файла не доезжала.
+        var head = PresetIndividual.RebuildHeadArguments(template, winner.Genes);
+
+        foreach (var arg in head)
             sb.AppendLine(arg);
 
         sb.AppendLine();
 
-        // 2. Секции
-        bool firstSection = true;
+        // 2. Секции. Голова, где стоит первый профиль, отделяется от тела своим --new: без него
+        // первая секция тела сливается с ним в один профиль — в файле «general ALT (2.0)»
+        // «Domain Quic» и «Discord Voice» оказывались одним профилем, шесть секций становились пятью,
+        // и файл запускался не той строкой, что измерялся. Голова из одних глобальных ключей
+        // --new не требует: с ним первым профилем winws2 был бы пустой, без фильтров и рецептов.
+        bool headIsProfile = WinwsCommandLine.SplitHead(head).FirstProfile.Count > 0;
+
         for (int i = 0; i < template.Sections.Count; i++)
         {
             var origSection = template.Sections[i];
 
-            if (!firstSection)
-            {
+            if (i > 0)
                 sb.AppendLine();
+
+            if (i > 0 || headIsProfile)
+            {
                 sb.AppendLine("--new");
                 sb.AppendLine();
             }
-            firstSection = false;
 
             if (origSection.IsPassThrough || !winner.Genes.TryGetValue(PresetIndividual.GeneKey(template, i), out var gene))
             {

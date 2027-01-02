@@ -5,10 +5,30 @@ namespace Zephyron.Zapret.Evolution;
 /// </summary>
 /// <remarks>
 /// Хранит геном в виде словаря: имя секции пресета -> мутируемый ген секции.
+/// Первый профиль пресета лежит в голове файла, до первого <c>--new</c>, вперемешку
+/// с глобальными ключами, и входит в геном под ключом <see cref="HeadKey"/>.
 /// Умеет преобразовывать геном обратно в исполняемый <see cref="ZapretPreset"/>.
 /// </remarks>
 public sealed class PresetIndividual
 {
+    /// <summary>
+    /// Ключ гена первого профиля пресета — того, что лежит в голове файла до первого <c>--new</c>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Прежде геном строился только из <see cref="ZapretPreset.Sections"/>, а голова файла
+    /// целиком уходила в <see cref="ZapretPreset.GlobalArguments"/> — и первый профиль
+    /// оставался вне эволюции: его шаги не мутировали и не скрещивались, хотя в голове
+    /// «general … (2.0)» стоит общий профиль QUIC («Domain Quic»), а в голове «general ALT»
+    /// и «Ultimate Main Riot + Valorant» — профиль видео.
+    /// </para>
+    /// <para>
+    /// Именем профиля ключ быть не может: у головы его может не быть — <see cref="PresetReader.BuildSection"/>
+    /// тогда даёт пустое имя. Ключ постоянный: по нему голова находится и в сборке, и в отчёте.
+    /// </para>
+    /// </remarks>
+    public const string HeadKey = "(первый профиль)";
+
     /// <summary>Уникальный идентификатор особи.</summary>
     public Guid Id { get; init; } = Guid.NewGuid();
 
@@ -71,6 +91,10 @@ public sealed class PresetIndividual
     {
         var genes = new Dictionary<string, PresetGene>(StringComparer.OrdinalIgnoreCase);
 
+        // Первый профиль — как в файле: в голове, до секций.
+        if (HeadSection(preset) is { } head)
+            genes[HeadKey] = PresetGene.FromSection(head);
+
         for (int i = 0; i < preset.Sections.Count; i++)
         {
             var section = preset.Sections[i];
@@ -89,7 +113,66 @@ public sealed class PresetIndividual
     }
 
     /// <summary>
+    /// Первый профиль пресета — тот, что лежит в голове файла до первого <c>--new</c>, вперемешку
+    /// с глобальными ключами (<see cref="WinwsCommandLine.SplitGlobals"/>).
+    /// </summary>
+    /// <returns>
+    /// <c>null</c> — профиля в голове нет либо он не мутирует: <c>pass</c> (то же правило, что у секций)
+    /// или ни одного шага <c>--lua-desync</c> — мутировать нечего, а добавленный шаг превратил бы
+    /// профиль-фильтр в рецепт. Имени у головы может не быть, поэтому по имени её не отсекают.
+    /// </returns>
+    public static ZapretSection? HeadSection(ZapretPreset preset)
+    {
+        var (_, firstProfile) = WinwsCommandLine.SplitGlobals(preset.GlobalArguments);
+
+        if (firstProfile.Count == 0)
+            return null;
+
+        var head = PresetReader.BuildSection(firstProfile);
+
+        if (head.IsPassThrough || head.DesyncRecipes.Count == 0)
+            return null;
+
+        return head;
+    }
+
+    /// <summary>
+    /// Голова пресета с геном первого профиля на месте; без гена в геноме — ровно как в шаблоне.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Для сборки голова — тот же профиль, что и секция, только вперемешку с глобальными ключами
+    /// (<c>--lua-init</c>, <c>--blob</c>, <c>--wf-…</c>). Для <see cref="RebuildSectionArguments"/> они —
+    /// «прочие» аргументы: остаются на своих местах, а шаги и ключи профиля меняются как в секции.
+    /// Шагов стало больше — остаток встаёт сразу за последним шагом головы, в том же контексте
+    /// <c>--payload</c>; ключей, которых в голове не было, — в конец головы: всё до первого
+    /// <c>--new</c> принадлежит первому профилю, где бы ни стояло.
+    /// </para>
+    /// <para>
+    /// Счёт «один такой ключ на профиль» ведётся по всей голове, но глобальные ключи с
+    /// <c>--filter-tcp</c>, <c>--filter-udp</c> и <c>--out-range</c> не начинаются, поэтому он тот же,
+    /// что и по одним ключам профиля.
+    /// </para>
+    /// </remarks>
+    public static IReadOnlyList<string> RebuildHeadArguments(ZapretPreset template, IReadOnlyDictionary<string, PresetGene> genes)
+    {
+        if (!genes.TryGetValue(HeadKey, out var gene))
+            return template.GlobalArguments;
+
+        return RebuildSectionArguments(new ZapretSection
+        {
+            Name = string.Empty,
+            HostListPaths = [],
+            InlineDomains = [],
+            IpSetPaths = [],
+            DesyncRecipes = [],
+            RawArguments = template.GlobalArguments.ToList(),
+        }, gene);
+    }
+
+    /// <summary>
     /// Собирает исполняемый пресет из генома на основе базового шаблона с сохранением всех специфичных флагов.
+    /// Первый профиль из головы файла пересобирается тем же правилом, что и секции (<see cref="RebuildHeadArguments"/>).
     /// </summary>
     public ZapretPreset ToPreset(ZapretPreset template)
     {
@@ -128,7 +211,7 @@ public sealed class PresetIndividual
             Description = $"Эволюционная модификация {template.Name} (поколение {GenerationNumber})",
             BuiltinVersion = template.BuiltinVersion,
             IconColor = template.IconColor,
-            GlobalArguments = template.GlobalArguments,
+            GlobalArguments = RebuildHeadArguments(template, Genes),
             Sections = sections,
         };
     }
