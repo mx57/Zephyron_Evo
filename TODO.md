@@ -335,6 +335,9 @@ v2.5.0 от 12.12), так что автоперебор портов и jitter 
 - [x] Core на Linux: полный прогон — те же 57 Windows-only неудач, что в
       базе, новых нет; сборки `Zephyron.sln` и `gui/Zephyron.Gui.sln` с
       `-warnaserror` — 0 предупреждений.
+- [x] CI на Windows для `6610664`
+      ([сборка 53287314731](https://github.com/mx57/Zephyron_Evo/actions/runs/53287314731)):
+      Core 3237/3237, окно 433/433, `-warnaserror` — 0 предупреждений.
 
 ## Почему именно это
 
