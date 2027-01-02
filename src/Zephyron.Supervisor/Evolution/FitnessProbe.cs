@@ -275,8 +275,12 @@ public sealed class FitnessProbe : IFitnessProbe
                         await canaryTask;
 
                     // Фаза 2 (Ранняя отсечка слабых особей): L7 Throughput и Discord Voice запускаем только
-                    // если пробито не менее половины целевых хостов
+                    // если пробито не менее половины целевых хостов. Скорость потока — только финалистам
+                    // (SkipThroughputProbe = false): в поколениях она не меряется — пять секунд
+                    // на видеохост и шум, решавший выбор между особями с равным числом хостов.
                     int tlsPassed = outcomes.Values.Count(o => o.Success);
+                    bool measureThroughput = !settings.SkipThroughputProbe;
+
                     if (tlsPassed >= Math.Max(1, settings.TargetHosts.Count / 2) && !ct.IsCancellationRequested)
                     {
                         var phase2Tasks = resolvedTargets.Select(async kvp =>
@@ -284,9 +288,10 @@ public sealed class FitnessProbe : IFitnessProbe
                             var host = kvp.Key;
                             var address = kvp.Value;
 
-                            if (host.Contains("googlevideo", StringComparison.OrdinalIgnoreCase) ||
-                                host.Contains("youtube", StringComparison.OrdinalIgnoreCase) ||
-                                host.Contains("twitch", StringComparison.OrdinalIgnoreCase))
+                            if (measureThroughput &&
+                                (host.Contains("googlevideo", StringComparison.OrdinalIgnoreCase) ||
+                                 host.Contains("youtube", StringComparison.OrdinalIgnoreCase) ||
+                                 host.Contains("twitch", StringComparison.OrdinalIgnoreCase)))
                             {
                                 try
                                 {
@@ -363,13 +368,19 @@ public sealed class FitnessProbe : IFitnessProbe
             double maxSpeed = rawSpeeds.Count > 0 ? rawSpeeds.Max() : 0.0;
             bool voicePassed = voiceScores.Any(v => v >= 0.9);
 
-            double speedBonus = throughputScores.Count > 0 ? throughputScores.Average() : 0.5;
-            double voiceBonus = voiceScores.Count > 0 ? voiceScores.Average() : 0.5;
+            // Компонент без замера не тянет балл вниз константой, а выходит из суммы:
+            // его вес делится между остальными, и особь без замера скорости может набрать
+            // те же 100 %, что и с замером, — иначе порог схождения в поколениях был бы недостижим.
+            bool speedMeasured = throughputScores.Count > 0;
+            bool voiceMeasured = voiceScores.Count > 0;
+
+            double speedBonus = speedMeasured ? throughputScores.Average() : 0.5;
+            double voiceBonus = voiceMeasured ? voiceScores.Average() : 0.5;
             int totalSteps = individual.Genes.Values.Sum(g => g.DesyncSteps.Count);
 
             double score = ComputeFitnessScore(
                 passed, total, avgLatency, speedBonus, voiceBonus, totalSteps,
-                settings.OptimizationProfile, canaryBroken && passed > 0);
+                settings.OptimizationProfile, canaryBroken && passed > 0, speedMeasured, voiceMeasured);
 
             individual.StreamingSpeedKBps = maxSpeed;
 
@@ -422,6 +433,13 @@ public sealed class FitnessProbe : IFitnessProbe
     /// <summary>
     /// Вычисляет итоговый балл приспособленности с учётом выбранного профиля оптимизации и канареечного штрафа.
     /// </summary>
+    /// <param name="speedMeasured">Мерялась ли скорость потока; нет — компонент выходит из суммы, а его вес делится между остальными.</param>
+    /// <param name="voiceMeasured">Мерялся ли голосовой UDP; нет — то же самое.</param>
+    /// <remarks>
+    /// Когда все компоненты измерены, формула в точности прежняя. Особь без замера скорости
+    /// (поколения) прежде получала за неё нейтральные 0,5: все особи одинаково, но идеальный
+    /// кандидат набирал лишь около 85 %, и порог схождения 92 % не срабатывал никогда.
+    /// </remarks>
     public static double ComputeFitnessScore(
         int passed,
         int total,
@@ -430,7 +448,9 @@ public sealed class FitnessProbe : IFitnessProbe
         double voiceBonus,
         int totalSteps,
         EvolutionOptimizationProfile profile,
-        bool canaryBroken)
+        bool canaryBroken,
+        bool speedMeasured = true,
+        bool voiceMeasured = true)
     {
         double passRatio = total > 0 ? (double)passed / total : 0.0;
         double latencyBonus = Math.Clamp(1.0 - (Math.Max(0, avgLatency - 50) / 1450.0), 0.0, 1.0);
@@ -443,11 +463,13 @@ public sealed class FitnessProbe : IFitnessProbe
             _ => (0.55, 0.20, 0.10, 0.10, 0.05),
         };
 
-        double score = (wPass * passRatio)
-                     + (wSpeed * speedBonus)
-                     + (wVoice * voiceBonus)
-                     + (wLat * latencyBonus)
-                     + (wEff * efficiencyBonus);
+        double weightSum = wPass + wLat + wEff + (speedMeasured ? wSpeed : 0.0) + (voiceMeasured ? wVoice : 0.0);
+
+        double score = (wPass * passRatio
+                     + (speedMeasured ? wSpeed * speedBonus : 0.0)
+                     + (voiceMeasured ? wVoice * voiceBonus : 0.0)
+                     + wLat * latencyBonus
+                     + wEff * efficiencyBonus) / weightSum;
 
         if (canaryBroken)
             score *= 0.70;

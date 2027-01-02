@@ -96,6 +96,32 @@ public sealed class EvolutionSettings
     /// <summary>Режим экспресс-спринта для быстрой целевой микро-эволюции (3-5 поколений).</summary>
     public bool FastSprintMode { get; set; }
 
+    /// <summary>
+    /// Не мерять скорость потока (L7 throughput) при оценке особи — режим поколений.
+    /// </summary>
+    /// <remarks>
+    /// Замер скорости — до пяти секунд на каждый видеохост и гуляющий от замера к замеру
+    /// результат: при весе 0,20 в фитнесе один и тот же пресет сдвигался на десятки
+    /// процентов балла, и выбор между особями с равным числом хостов решал шум, а не
+    /// стратегия. В поколениях все особи меряются без скорости (компонент исключается
+    /// из фитнеса, остальные веса перенормируются), а финалисты — победитель при
+    /// доводке и сверке с базой, сертификация, A/B — меряются со скоростью, как прежде.
+    /// Поколение от этого и быстрее: экономится до пяти секунд на видеохост.
+    /// По умолчанию выключено: настройки, пришедшие извне (A/B, сертификация, сторож),
+    /// меряют скорость как всегда; копию для поколений строит <see cref="WithoutThroughput"/>.
+    /// </remarks>
+    public bool SkipThroughputProbe { get; set; }
+
+    /// <summary>
+    /// Копия настроек для оценок в поколениях — без замера скорости потока.
+    /// </summary>
+    public EvolutionSettings WithoutThroughput()
+    {
+        var copy = JsonSerializer.Deserialize<EvolutionSettings>(JsonSerializer.Serialize(this, JsonOptions), JsonOptions) ?? new EvolutionSettings();
+        copy.SkipThroughputProbe = true;
+        return copy;
+    }
+
     /// <summary>Профиль весов фитнес-функции (Баланс / Стриминг / Игры и голос).</summary>
     public EvolutionOptimizationProfile OptimizationProfile { get; set; } = EvolutionOptimizationProfile.Balanced;
 

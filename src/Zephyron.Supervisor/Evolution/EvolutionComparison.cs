@@ -49,11 +49,14 @@ public static class EvolutionComparison
     }
 
     /// <summary>
-    /// Ключ контекста замера: шаблон без генов, целевые хосты, профиль, таймаут и канарейка.
+    /// Ключ контекста замера: шаблон без генов, целевые хосты, профиль, таймаут, канарейка
+    /// и режим оценки (со скоростью потока или без).
     /// </summary>
     /// <remarks>
     /// Оценка генома имеет смысл только в этом контексте. Прежде кэш знал один геном,
     /// и оценка с другого пресета или другого набора хостов уходила как готовая.
+    /// Оценка без скорости считается по другой шкале (вес скорости поделён между
+    /// остальными компонентами), и оценка со скоростью не может за неё сойти.
     /// </remarks>
     public static string ContextKey(ZapretPreset template, EvolutionSettings settings)
     {
@@ -72,6 +75,7 @@ public static class EvolutionComparison
         text.Append("profile:").Append((int)settings.OptimizationProfile).Append('\n');
         text.Append("timeout:").Append(settings.ProbeTimeoutSeconds).Append('\n');
         text.Append("canary:").AppendJoin(',', settings.CanaryHosts.OrderBy(h => h, StringComparer.OrdinalIgnoreCase)).Append('\n');
+        text.Append("throughput:").Append(settings.SkipThroughputProbe ? "off" : "on").Append('\n');
 
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.ToString())))[..16];
     }
