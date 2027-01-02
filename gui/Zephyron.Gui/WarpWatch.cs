@@ -284,6 +284,23 @@ internal static class WarpWatch
     internal static IReadOnlyList<int> Unavailable(string? exitLoc) =>
         Warp.WireGuardWithExitLoc(Warp.WireGuardWay, exitLoc) ? [Warp.WireGuardWay] : [];
 
+    /// <summary>
+    /// Строка меню транспортов: название способа и что о нём известно — «отвечает» или
+    /// «молчит» по памяти сторожа (<see cref="WarpWayMemory.State"/>), а для заведомо
+    /// нерабочего сочетания — предупреждение вместо состояния. Выбранный отмечен в конце.
+    /// </summary>
+    internal static string WayLabel(int way, bool current, string? state, bool unavailable)
+    {
+        var label = Warp.DescribeWay(way);
+
+        if (unavailable)
+            label += "  ⚠ с политикой стран выхода не поднимется";
+        else if (!string.IsNullOrWhiteSpace(state))
+            label += $"  · {state}";
+
+        return current ? label + "  · выбран" : label;
+    }
+
     /// <summary>Выбрать следующего способа по уже загруженной памяти (вынесено для проверки порядка).</summary>
     internal static int PlanNext(int way, string? mode, IReadOnlyList<WarpWayStat> stats, DateTimeOffset now, string? exitLoc = null) =>
         WarpWayMemory.NextCandidate(way, mode, stats, now, Unavailable(exitLoc));

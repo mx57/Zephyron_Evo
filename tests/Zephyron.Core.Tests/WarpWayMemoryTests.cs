@@ -455,4 +455,23 @@ public sealed class WarpWayMemoryTests
         Assert.Equal(WarpWayMemory.Order([0, 1, 2, 3], stats, Now), WarpWayMemory.Order([0, 1, 2, 3], stats, Now, null));
         Assert.Equal(WarpWayMemory.NextCandidate(0, null, stats, Now), WarpWayMemory.NextCandidate(0, null, stats, Now, []));
     }
+
+    [Fact]
+    public void State_names_the_way_by_the_same_rules_as_the_order()
+    {
+        var stats = new[]
+        {
+            Stat(1, 2, 0, Now - TimeSpan.FromMinutes(5), null),
+            Stat(2, 0, 1, null, Now - TimeSpan.FromMinutes(5)),
+            Stat(3, 1, 1, Now - TimeSpan.FromHours(3), Now - TimeSpan.FromHours(4)),
+        };
+
+        Assert.Equal("отвечает", WarpWayMemory.State(stats, 1, Now));
+        Assert.Equal("молчит", WarpWayMemory.State(stats, 2, Now));
+
+        // Старая история — ни то ни другое; без истории — тоже.
+        Assert.Null(WarpWayMemory.State(stats, 3, Now));
+        Assert.Null(WarpWayMemory.State(stats, 4, Now));
+        Assert.Null(WarpWayMemory.State([], 1, Now));
+    }
 }

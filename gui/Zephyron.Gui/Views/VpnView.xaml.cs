@@ -3001,15 +3001,21 @@ public partial class VpnView : UserControl
         };
 
         var current = Warp.ReadWay();
-        var carrier = Warp.NormalizeCarrier(AppSettings.Load(AppSettings.DefaultPath).AetherCarrierMode);
+        var settings = AppSettings.Load(AppSettings.DefaultPath);
+        var carrier = Warp.NormalizeCarrier(settings.AetherCarrierMode);
+        var now = DateTimeOffset.Now;
+
+        // Что уже известно о каждом способе, — прямо в меню: как он отвечал сторожу живьём
+        // (та же память, что строка статистики под кнопкой) и заведомо нерабочие сочетания.
+        var stats = WarpWayMemory.Load();
+        var unavailable = WarpWatch.Unavailable(settings.AetherExitLoc);
 
         // В reverse-режиме WireGuard и классический WARP-in-WARP не работают:
         // предлагаем только совместимые транспорты, а не прячем отказ в журнале.
         foreach (int way in Warp.WaysFor(carrier))
         {
             int picked = way;
-            var label = Warp.DescribeWay(way) + (way == current ? "  · выбран" : string.Empty);
-            menu.Items.Add(Item(string.Empty, label, () => SetWarpWay(picked)));
+            menu.Items.Add(Item(string.Empty, WarpWatch.WayLabel(way, way == current, WarpWayMemory.State(stats, way, now), unavailable.Contains(way)), () => SetWarpWay(picked)));
         }
 
         menu.IsOpen = true;

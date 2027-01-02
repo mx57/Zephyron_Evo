@@ -158,6 +158,23 @@ public sealed class WarpWatchTests
     }
 
     [Fact]
+    public void Transport_menu_label_shows_what_is_known_about_the_way()
+    {
+        // Ничего не известно — только название; выбранный отмечен в конце.
+        Assert.Equal("MASQUE, HTTP/2", WarpWatch.WayLabel(0, current: false, state: null, unavailable: false));
+        Assert.Equal("MASQUE, HTTP/2  · выбран", WarpWatch.WayLabel(0, current: true, state: null, unavailable: false));
+
+        // Память сторожа — теми же словами, что строка статистики под кнопкой.
+        Assert.Equal("MASQUE, HTTP/2  · отвечает", WarpWatch.WayLabel(0, current: false, state: "отвечает", unavailable: false));
+        Assert.Equal("Gool, MASQUE HTTP/2 + WireGuard  · молчит", WarpWatch.WayLabel(3, current: false, state: "молчит", unavailable: false));
+
+        // Заведомо нерабочее сочетание — предупреждение вместо состояния, выбрать всё равно можно.
+        Assert.Equal(
+            "WireGuard  ⚠ с политикой стран выхода не поднимется  · выбран",
+            WarpWatch.WayLabel(Warp.WireGuardWay, current: true, state: "отвечает", unavailable: true));
+    }
+
+    [Fact]
     public void Repeated_failure_in_a_later_round_is_recorded()
     {
         var file = TempFile();

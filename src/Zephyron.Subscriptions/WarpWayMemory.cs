@@ -204,6 +204,23 @@ public static class WarpWayMemory
         && (stat.LastSuccessAt is not { } success || success < fail);
 
     /// <summary>
+    /// Состояние способа одним словом — для меню транспортов: «отвечает», «молчит»
+    /// или <c>null</c>, если истории нет (те же критерии, что у порядка кандидатов).
+    /// </summary>
+    public static string? State(IReadOnlyList<WarpWayStat> stats, int way, DateTimeOffset now)
+    {
+        var stat = stats.FirstOrDefault(s => s.Way == way);
+
+        if (IsGood(stat, now))
+            return "отвечает";
+
+        if (IsBad(stat, now))
+            return "молчит";
+
+        return null;
+    }
+
+    /// <summary>
     /// Порядок перебора: недавно отвечавшие вперёд (свежий успех — раньше),
     /// недавно падавшие в конец (свежий провал — позже), прочие по номеру, а
     /// заведомо неработающие в нынешней настройке (<paramref name="unavailable"/>)
