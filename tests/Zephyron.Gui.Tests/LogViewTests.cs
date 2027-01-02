@@ -89,7 +89,12 @@ public sealed class LogViewTests : IDisposable
 
             view.Journal = 2;
             view.ErrorsOnly = true;
-            Assert.Equal("ERROR [1] outbound/vless: dial tcp: i/o timeout", view.Text.Text);
+
+            // Ошибки туннеля и слова отказа движка WARP; служебные строки обоих — нет.
+            Assert.Contains("ERROR [1] outbound/vless: dial tcp: i/o timeout", view.Text.Text);
+            Assert.Contains("registration retry 4/4", view.Text.Text);
+            Assert.Contains("Error: api: registration", view.Text.Text);
+            Assert.DoesNotContain("INFO", view.Text.Text);
 
             // Супервизор пишет по-русски — его сбой тоже ошибка.
             view.Journal = 3;
