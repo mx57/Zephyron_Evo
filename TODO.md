@@ -338,6 +338,24 @@ v2.5.0 от 12.12), так что автоперебор портов и jitter 
 - [x] CI на Windows для `6610664`
       ([сборка 53287314731](https://github.com/mx57/Zephyron_Evo/actions/runs/53287314731)):
       Core 3237/3237, окно 433/433, `-warnaserror` — 0 предупреждений.
+- [x] **Выпуск `v2.0.10-evo.7` опубликован** (запрос владельца 02.01):
+      заметки выпуска и версия — `964e59f`, раздел «Проверено» — `ef7694f`;
+      CI на Windows для `ef7694f`
+      ([сборка 53287792757](https://github.com/mx57/Zephyron_Evo/actions/runs/53287792757))
+      зелёная; workflow `release`
+      ([run 53288318468](https://github.com/mx57/Zephyron_Evo/actions/runs/53288318468))
+      на коммите `ef7694f`, тег `v2.0.10-evo.7`,
+      [Zephyron-2.0.10-evo.7.zip](https://github.com/mx57/Zephyron_Evo/releases/tag/v2.0.10-evo.7)
+      — 158 638 913 байт, SHA-256
+      `34a76e943532ba7748be46eb4b6f9ef5831866fa399888762cb2f41b19ce0d32`.
+      Архив скачан и сверен: хеш совпал с `digest` актива и с подвалом заметок;
+      `Zephyron.exe` (176 494 933 байт) несёт версию 2.0.10-evo.7, его хеш —
+      `865bbf29…` как в заметках; `aether.exe` побайтно равен официальному
+      v2.5.0 (`c6d9c4d0…`), `winws2.exe` — хешу из черновика `engines`
+      (`b67efa7f…`), `pt/` и `LICENSES/` на месте, 81 пресет, 25 модулей lua,
+      `shipped-files.txt` (832 строки); личных файлов (`config/zephyron.json`,
+      `config/evolution*`, `config/settings.json`, `runtime/`) нет; выпуск
+      отмечен как `latest`. Сиротского тега перед запуском не было.
 
 ## Почему именно это
 
