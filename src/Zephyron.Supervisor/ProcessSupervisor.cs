@@ -324,7 +324,9 @@ public sealed class ProcessSupervisor
 
             if (!service.IsProcessAlive)
             {
-                Log($"{service.Name}: процесс исчез");
+                // С кодом выхода, временем жизни и последними строками движка: без них
+                // строка ничего не объясняла, а журнал самого движка в окно не выведен.
+                Log($"{service.Name}: процесс исчез{service.DescribeExit()}");
                 await RestartAsync(service, cancellationToken);
                 continue;
             }

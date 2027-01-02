@@ -119,6 +119,106 @@ public abstract class SupervisedService
     public bool IsProcessAlive => Process is { HasExited: false };
 
     /// <summary>
+    /// Чем кончился процесс: код выхода, сколько он прожил и что написал напоследок.
+    /// </summary>
+    /// <remarks>
+    /// «Процесс исчез» без этой строки ничего не объяснял: движок гас через десять
+    /// секунд после старта, а почему — было видно только в его собственном журнале,
+    /// который в окно не выведен. Последние строки берутся из вывода движка
+    /// (хвост <see cref="TailSize"/> строк) и проходят ту же чистку от секретов,
+    /// что отчёт поддержки.
+    /// </remarks>
+    public string DescribeExit()
+    {
+        int? code = null;
+
+        try
+        {
+            code = Process?.ExitCode;
+        }
+        catch (Exception)
+        {
+            // Описатель уже закрыт или процесс ещё жив: код неизвестен, остальное скажем.
+        }
+
+        TimeSpan? life = StartedAt is { } started ? DateTimeOffset.Now - started : null;
+
+        return DescribeExit(code, life, Tail());
+    }
+
+    /// <summary>Сколько последних строк вывода движка помнит служба.</summary>
+    public const int TailSize = 3;
+
+    /// <summary>
+    /// Строка о конце процесса по его коду, времени жизни и последним строкам вывода.
+    /// </summary>
+    public static string DescribeExit(int? code, TimeSpan? life, IReadOnlyList<string> tail)
+    {
+        var parts = new List<string>();
+
+        parts.Add(code is { } exit ? $"код выхода {exit}" : "код выхода неизвестен");
+
+        if (life is { } lived)
+            parts.Add(lived.TotalSeconds < 1 ? "прожил меньше секунды" : $"прожил {lived.TotalSeconds:0} с");
+
+        var said = tail.Where(line => !string.IsNullOrWhiteSpace(line))
+            .Select(line => SupportReport.Redact(line, []).Trim())
+            .Where(line => line.Length > 0)
+            .Select(line => line.Length > 160 ? line[..160] + "…" : line)
+            .Take(TailSize)
+            .ToList();
+
+        string last = said.Count == 0
+            ? "не написав ни одной строки"
+            : "последние строки движка: " + string.Join(" | ", said.Select(line => $"«{line}»"));
+
+        return $" ({string.Join(", ", parts)}; {last})";
+    }
+
+    private readonly object _tailLock = new();
+    private readonly string[] _tail = new string[TailSize];
+    private int _tailCount;
+    private int _tailNext;
+
+    /// <summary>Последние строки вывода движка — в порядке появления.</summary>
+    // Два насоса (stdout и stderr) пишут хвост из разных потоков: короткий замок
+    // вместо рассинхронизированных индексов.
+    private IReadOnlyList<string> Tail()
+    {
+        lock (_tailLock)
+        {
+            var lines = new List<string>(_tailCount);
+
+            for (int i = 0; i < _tailCount; i++)
+                lines.Add(_tail[(_tailNext - _tailCount + i + TailSize * 2) % TailSize]);
+
+            return lines;
+        }
+    }
+
+    private void RememberTail(string line)
+    {
+        lock (_tailLock)
+        {
+            _tail[_tailNext] = line;
+            _tailNext = (_tailNext + 1) % TailSize;
+
+            if (_tailCount < TailSize)
+                _tailCount++;
+        }
+    }
+
+    private void ForgetTail()
+    {
+        lock (_tailLock)
+        {
+            _tailCount = 0;
+            _tailNext = 0;
+            Array.Clear(_tail);
+        }
+    }
+
+    /// <summary>
     /// Функциональная проверка: слушается ли порт, отвечает ли API.
     /// Для служб без наблюдаемого признака возвращает <see cref="ServiceCheck.Healthy"/>.
     /// </summary>
@@ -235,6 +335,10 @@ public abstract class SupervisedService
 
         // Метка запуска до вывода движка: в отчёте видно, к какому запуску относится ошибка.
         _log?.AppendLine(RunMarker(DateTime.Now, Process.Id));
+
+        // Хвост вывода — только этого запуска: гаснущий без единой строки движок
+        // не должен объясняться строками прежнего.
+        ForgetTail();
 
         // Вывод обязан вычитываться. Перенаправленный и никем не читаемый
         // конвейер заполняется и намертво блокирует дочерний процесс на записи
@@ -414,6 +518,9 @@ public abstract class SupervisedService
     /// <summary>Последняя строка FATAL от движка в этом запуске; пишет насос, читает старт.</summary>
     private volatile string? _fatal;
 
+    /// <summary>Последняя строка отказа движка в этом запуске — для совета по коду выхода.</summary>
+    protected string? FatalLine => _fatal;
+
     /// <summary>Строка вывода, называющая причину отказа: у sing-box — FATAL.</summary>
     protected virtual bool IsFailureLine(string line) => line.Contains("FATAL", StringComparison.Ordinal);
 
@@ -492,7 +599,11 @@ public abstract class SupervisedService
     /// </remarks>
     internal static string RunMarker(DateTime at, int pid) => $"==== запуск {at:yyyy-MM-dd HH:mm:ss} (PID {pid}) ====";
 
-    private void RecordOutput(string line) => _log?.AppendLine(line);
+    private void RecordOutput(string line)
+    {
+        _log?.AppendLine(line);
+        RememberTail(line);
+    }
 }
 
 /// <summary>
