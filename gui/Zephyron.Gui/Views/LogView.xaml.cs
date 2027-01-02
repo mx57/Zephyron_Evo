@@ -67,22 +67,33 @@ public partial class LogView : UserControl
         Unloaded += (_, _) => _follow.Stop();
     }
 
-    /// <summary>Файлы журнала: 0 — все, 1 — обход (winws2), 2 — VPN (sing-box), 3 — программа (надзор и окно).</summary>
+    /// <summary>
+    /// Файлы журнала: 0 — все, 1 — обход (winws2), 2 — VPN (sing-box и движок WARP),
+    /// 3 — программа (надзор и окно).
+    /// </summary>
+    /// <remarks>
+    /// Журнал движка aether (<c>runtime\aether.log</c>) в окне не показывался вовсе:
+    /// когда WARP гас, слова движка — «scan deadline reached», «Error: api: registration» —
+    /// оставались в файле, а в окне были только «процесс исчез» и ошибки туннеля
+    /// (отчёт 02.01). Теперь он идёт под своей строкой перед журналом туннеля: туннель
+    /// выходит на WARP, и читают их рядом, а свежие строки туннеля остаются в конце.
+    /// </remarks>
     private (string Name, string Path)[] Files(int source)
     {
         (string, string) Of(string name, string file) => (name, System.IO.Path.Combine(Root, file));
 
         var bypass = Of("Обход", System.IO.Path.Combine("runtime", "winws2.log"));
         var vpn = Of("VPN", System.IO.Path.Combine("runtime", "sing-box.log"));
+        var warp = Of("WARP (aether)", System.IO.Path.Combine("runtime", "aether.log"));
         var supervisor = Of("Программа", System.IO.Path.Combine("runtime", "supervisor.log"));
         var window = Of("Окно", System.IO.Path.Combine("logs", "gui.log"));
 
         return source switch
         {
             1 => [bypass],
-            2 => [vpn],
+            2 => [warp, vpn],
             3 => [supervisor, window],
-            _ => [bypass, vpn, supervisor, window],
+            _ => [bypass, warp, vpn, supervisor, window],
         };
     }
 
@@ -271,8 +282,9 @@ public partial class LogView : UserControl
     private static readonly Regex DashDate = new(
         @"^(?:[+-]\d{4} )?(?<y>\d{4})-(?<m>\d{2})-(?<d>\d{2})[ ](?<t>\d{2}:\d{2}:\d{2})", RegexOptions.Compiled);
 
+    // aether пишет время в квадратных скобках: «[2027-01-02T12:10:49.056Z INFO …]».
     private static readonly Regex UtcDate = new(
-        @"^(?<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z", RegexOptions.Compiled);
+        @"^\[?(?<at>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z", RegexOptions.Compiled);
 
     /// <summary>
     /// Время в начале строки — одним видом у всех журналов: «02.12 00:09:00».

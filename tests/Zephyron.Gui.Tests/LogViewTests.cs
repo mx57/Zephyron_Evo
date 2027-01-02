@@ -33,6 +33,10 @@ public sealed class LogViewTests : IDisposable
             "15:01:20 sing-box: не запустился — процесс завершился с кодом 1",
             "15:01:30 winws2: работает, PID 512");
         Write("logs/gui.log", "окно: открыт раздел «Главная»");
+        Write("runtime/aether.log",
+            "[2027-01-02T12:10:49.056Z INFO  aether] Aether v2.5.0",
+            "[2027-01-02T12:10:53.200Z WARN  aether::account] [!] registration retry 4/4 by api.devices.cloudflare.com in 4.1s: api: registration: io: Connection refused (os error 111)",
+            "Error: api: registration: io: Connection refused (os error 111)");
     }
 
     public void Dispose()
@@ -58,6 +62,8 @@ public sealed class LogViewTests : IDisposable
     [InlineData(2, "outbound/vless: dial tcp: i/o timeout")]
     [InlineData(3, "winws2: работает, PID 512")]
     [InlineData(3, "открыт раздел «Главная»")]
+    [InlineData(0, "api: registration: io: Connection refused")]
+    [InlineData(2, "api: registration: io: Connection refused")]
     public void Every_journal_is_read(int journal, string expected)
     {
         Sta.Run(() =>
@@ -125,6 +131,37 @@ public sealed class LogViewTests : IDisposable
             view.Reload(follow: true);
 
             Assert.EndsWith("INFO [3] dns: exchange ok", view.Text.Text);
+        });
+    }
+
+    /// <summary>Журнал движка WARP — в «Все» и «VPN» под своей строкой, с местным временем; в «Обход» и «Программа» его нет.</summary>
+    [Fact]
+    public void AetherLog_is_shown_next_to_the_tunnel()
+    {
+        Sta.Run(() =>
+        {
+            var all = Make();
+            all.Journal = 0;
+            all.Reload();
+
+            Assert.Contains("── WARP (aether) ──", all.Text.Text);
+            Assert.Contains("registration retry 4/4", all.Text.Text);
+            Assert.DoesNotContain("2027-01-02T12:10:53", all.Text.Text);
+
+            var vpn = Make();
+            vpn.Journal = 2;
+            vpn.Reload();
+
+            Assert.Contains("── WARP (aether) ──", vpn.Text.Text);
+
+            foreach (int journal in new[] { 1, 3 })
+            {
+                var other = Make();
+                other.Journal = journal;
+                other.Reload();
+
+                Assert.DoesNotContain("aether", other.Text.Text);
+            }
         });
     }
 }
